@@ -1,0 +1,106 @@
+import Cocoa
+
+final class Launcher: NSObject, NSApplicationDelegate {
+    var child: Process?
+    var sources: [DispatchSourceSignal] = []
+    var childReady = false
+    static let reopenedFlag = "--reopened-by-zyfixer"
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let fm = FileManager.default
+        let appFolder = Bundle.main.bundleURL.deletingLastPathComponent().path
+        let developmentProgram = (appFolder as NSString).appendingPathComponent(".build/release/ZyfixerCapture")
+        let embeddedProgram = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ZyfixerCapture").path
+        let program: String
+        let project: String
+        if fm.isExecutableFile(atPath: developmentProgram) {
+            program = developmentProgram
+            project = appFolder
+        } else if fm.isExecutableFile(atPath: embeddedProgram) {
+            program = embeddedProgram
+            project = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/Zyfixer")
+        } else {
+            tell("Zyfixer.app 檔案不完整，請重新下載或複製。")
+            exit(1)
+        }
+        for folder in ["run", "logs"] {
+            let folderPath = (project as NSString).appendingPathComponent(folder)
+            let attrs: [FileAttributeKey: Any]? = (folder == "logs") ? [.posixPermissions: 0o700] : nil
+            try? fm.createDirectory(atPath: folderPath, withIntermediateDirectories: true, attributes: attrs)
+            if folder == "logs" { chmod(folderPath, 0o700) }
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: program)
+        p.arguments = ["--app", "--project", project]
+        p.currentDirectoryURL = URL(fileURLWithPath: project)
+        var env = ProcessInfo.processInfo.environment
+        env["ZYFIXER_APP"] = "1"
+        env["ZYFIXER_LAUNCHER_WAITS_FOR_READY"] = "1"
+        env["ZYFIXER_APP_BUNDLE"] = Bundle.main.bundlePath
+        if CommandLine.arguments.contains(Self.reopenedFlag) { env["ZYFIXER_REOPENED"] = "1" }
+        p.environment = env
+        p.terminationHandler = { ended in
+            DispatchQueue.main.async {
+                if ended.terminationStatus == 86 {
+                    let again = Process()
+                    again.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    again.arguments = ["-n", Bundle.main.bundlePath, "--args", Self.reopenedFlag]
+                    try? again.run()
+                    again.waitUntilExit()
+                    exit(0)
+                }
+                exit(ended.terminationStatus)
+            }
+        }
+        signal(SIGUSR2, SIG_IGN)
+        let ready = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+        ready.setEventHandler { [weak self] in self?.childReady = true }
+        ready.resume()
+        sources.append(ready)
+        do { try p.run() } catch {
+            tell("無法開啟 Zyfixer（\(error.localizedDescription)），請重新下載或複製。")
+            exit(1)
+        }
+        child = p
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                if let c = self?.child, c.isRunning { kill(c.processIdentifier, SIGTERM) } else { exit(0) }
+            }
+            source.resume()
+            sources.append(source)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if childReady, let c = child, c.isRunning {
+            if #available(macOS 14.0, *), let target = NSRunningApplication(processIdentifier: c.processIdentifier) {
+                NSApp.yieldActivation(to: target)
+            }
+            kill(c.processIdentifier, SIGUSR1)
+        }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let c = child, c.isRunning { kill(c.processIdentifier, SIGTERM); return .terminateLater }
+        return .terminateNow
+    }
+
+    private func tell(_ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.window.appearance = NSAppearance(named: .aqua)
+        alert.messageText = "Zyfixer"
+        alert.informativeText = text
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let launcher = Launcher()
+app.delegate = launcher
+app.run()

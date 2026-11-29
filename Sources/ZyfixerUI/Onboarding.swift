@@ -1,0 +1,252 @@
+import Cocoa
+import SwiftUI
+import ZyfixerCore
+import ZyfixerApple
+import ZyfixerDictionary
+
+struct OnboardingView: View {
+    @ObservedObject var model: MainWindowModel
+    @State private var step: Int
+    @StateObject private var practice: PracticeProgress
+    @State private var openedDiskSettings = false
+    static let titles = ["開啟權限", "練習一次", "開始使用"]
+    private static var last: Int { titles.count - 1 }
+
+    init(model: MainWindowModel) {
+        self.model = model
+        let ready = model.missingPermissions == 0 && model.phase2Running
+        _step = State(initialValue: model.preview?.onboardingStep.map { min(max($0 - 1, 0), Self.last) } ?? (ready ? 1 : 0))
+        _practice = StateObject(wrappedValue: PracticeProgress(practiced: model.preview?.practiced ?? false))
+    }
+
+    private var ready: Bool { model.missingPermissions == 0 && model.phase2Running }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header.padding(.top, 28).padding(.bottom, 12).padding(.horizontal, 24)
+            Divider()
+            Group {
+                if step == 1 {
+                    HowToPane(model: model, practice: practice, embeddedInOnboarding: true)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                } else {
+                    GeometryReader { area in
+                        ScrollView {
+                            Group {
+                                switch step {
+                                case 0: permissions
+                                default: finish
+                                }
+                            }
+                            .frame(maxWidth: 660, alignment: .leading)
+                            .padding(.horizontal, 24).padding(.vertical, 16)
+                            .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .center)
+                        }
+                    }
+                }
+            }
+            Divider()
+            footer.padding(.horizontal, 24).padding(.vertical, 14)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .frame(minWidth: 700, minHeight: 540)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("Zyfixer")
+        .onChange(of: ready) { now in
+            if now, step == 0 { step = 1 }
+        }
+        .onDisappear { model.practiceFocused(false) }
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                BrandTile(size: 30)
+                Text("歡迎使用 Zyfixer").font(.title3.weight(.semibold))
+            }
+            Spacer(minLength: 20)
+            HStack(spacing: 10) {
+                ForEach(Array(Self.titles.enumerated()), id: \.offset) { i, title in
+                    if i > 0 {
+                        Rectangle().fill(i <= step ? Color.accentColor : Color(nsColor: .separatorColor))
+                            .frame(width: 44, height: 2)
+                    }
+                    HStack(spacing: 7) {
+                        ZStack {
+                            Circle().fill(i < step ? GreenButtonStyle.green : (i == step ? Color.accentColor : Color(nsColor: .quaternaryLabelColor)))
+                                .frame(width: 24, height: 24)
+                            if i < step {
+                                Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white)
+                            } else {
+                                Text("\(i + 1)").font(.callout.weight(.bold)).monospacedDigit()
+                                    .foregroundStyle(i == step ? Color.white : Color.secondary)
+                            }
+                        }
+                        Text(title).font(.body.weight(i == step ? .semibold : .regular))
+                            .foregroundStyle(i == step ? Color.primary : Color.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            if step > 0 && step < Self.last {
+                Button("略過引導") { model.finishOnboarding() }
+                    .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if step == 0 && model.missingPermissions > 0 {
+                Text("請先開啟上方權限").font(.callout).foregroundStyle(.secondary)
+            }
+            if step > 0 {
+                Button("上一步") { step -= 1 }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize()
+            }
+            Button(step == Self.last ? "開始使用" : "下一步") {
+                if step == Self.last { model.finishOnboarding() } else { step += 1 }
+            }
+            .buttonStyle(GreenButtonStyle())
+            .fixedSize()
+            .disabled(step == 0 && model.missingPermissions > 0)
+        }
+    }
+
+    private var permissions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("開啟系統權限").font(.title3.weight(.semibold))
+                Text("開啟以下權限後會自動進入下一步。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.bottom, 16)
+
+            if let layoutWarning = model.layoutStatus.warningMessage {
+                LayoutWarningBanner(message: layoutWarning)
+                    .padding(.bottom, 14)
+            }
+
+            if let problem = model.problem {
+                ProblemNoticeBanner(message: problem) { model.clearProblem() }
+                    .padding(.bottom, 14)
+            }
+
+            Divider()
+
+            permissionRow(
+                number: 1,
+                title: "輔助使用",
+                why: "用於偵測框詞操作。",
+                how: "打開系統設定並開啟 Zyfixer。",
+                granted: model.accessibility
+            ) {
+                _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                openSettings("Privacy_Accessibility")
+            }
+            .padding(.vertical, 14)
+
+            Divider()
+
+            permissionRow(
+                number: 2,
+                title: "完整磁碟取用權限",
+                why: "備份與更新注音詞庫。",
+                how: "打開系統設定並開啟 Zyfixer。",
+                granted: model.diskAccess == .granted
+            ) {
+                openedDiskSettings = true
+                openSettings("Privacy_AllFiles")
+            }
+            .padding(.vertical, 14)
+
+            if model.diskAccess != .granted {
+                HStack(alignment: .center, spacing: 10) {
+                    if let bundle = Self.appBundle {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: bundle.path))
+                            .resizable().frame(width: 32, height: 32)
+                            .onDrag { NSItemProvider(object: bundle as NSURL) }
+                        Text("清單中找不到時，可將圖示拖進清單或按「＋」加入。")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    if openedDiskSettings {
+                        Button("重新啟動 Zyfixer") { model.relaunchApp() }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .fixedSize()
+                    }
+                }
+                .padding(.leading, 36)
+                .padding(.bottom, 12)
+            }
+
+            Divider()
+
+            if model.missingPermissions == 0 && !model.phase2Running {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在啟動 Zyfixer⋯").foregroundStyle(.secondary)
+                }
+                .padding(.top, 14)
+            }
+        }
+    }
+
+    static var appBundle: URL? {
+        guard let path = ProcessInfo.processInfo.environment["ZYFIXER_APP_BUNDLE"], !path.isEmpty,
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    @ViewBuilder
+    private func permissionRow(number: Int, title: String, why: String, how: String, granted: Bool,
+                               open: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text("\(number)").font(.title3.weight(.bold)).monospacedDigit()
+                .foregroundStyle(granted ? GreenButtonStyle.green : Color.accentColor).frame(width: 24, alignment: .center)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.semibold))
+                Text(why).foregroundStyle(.secondary)
+                if !granted {
+                    Text(how).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            if granted {
+                Label("已開啟", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(GreenButtonStyle.green)
+            } else {
+                Button("打開系統設定", action: open)
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize()
+            }
+        }
+    }
+
+    private var finish: some View {
+        VStack(spacing: 14) {
+            BrandTile(size: 64)
+            Text("設定完成").font(.title.weight(.semibold))
+            Text("Zyfixer 會常駐在選單列，需要時可從選單列開啟紀錄或設定。")
+                .font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+final class PracticeProgress: ObservableObject {
+    @Published var lesson: PracticeLesson
+    @Published var practiced: (word: String, reading: String)?
+    @Published var showsSummary: Bool
+    @Published var doneIsStale = false
+    @Published var summaryWaitsForField = false
+
+    init(practiced: Bool = false, lesson: PracticeLesson = .default) {
+        self.lesson = lesson
+        showsSummary = practiced
+        self.practiced = practiced ? (lesson.target, lesson.readingDisplay) : nil
+    }
+}

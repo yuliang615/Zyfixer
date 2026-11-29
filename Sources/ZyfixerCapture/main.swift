@@ -1,0 +1,1 @@
+ZyfixerProductionCLI.run()
