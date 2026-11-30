@@ -373,6 +373,8 @@ final class MainWindowModel: ObservableObject {
         var existingKeys = Set(history.map { "\($0.word)\u{1}\($0.reading)" })
             .union(rows.map { "\($0.word)\u{1}\($0.reading)" })
         var counts = ImportCounts(total: imported.count)
+        var takenTimes = Set(allFramedRecords(runDir: runDir).keys)
+        let importedAt = Date()
         for item in imported {
             switch WordHistoryCodec.validate(word: item.word, reading: item.reading) {
             case .failure:
@@ -387,11 +389,13 @@ final class MainWindowModel: ObservableObject {
                     word: valid.word,
                     reading: valid.reading,
                     left: item.left.trimmingCharacters(in: .newlines),
-                    original: item.original.trimmingCharacters(in: .whitespacesAndNewlines)
+                    original: item.original.trimmingCharacters(in: .whitespacesAndNewlines),
+                    now: manualRecordTime(word: valid.word, near: importedAt, taken: takenTimes)
                 )
                 if appendFramedRecord(rec, runDir: runDir) {
                     counts.added += 1
                     existingKeys.insert(dedup)
+                    if let time = rec["時間"] as? String { takenTimes.insert(time + "\u{1}" + valid.word) }
                 } else {
                     counts.notWritten += 1
                 }

@@ -289,6 +289,14 @@ public func manualFramedRecord(word: String, reading: String, left: String, orig
             "來源": "手動輸入"]
 }
 
+public func manualRecordTime(word: String, near now: Date, taken: Set<String>) -> Date {
+    var time = now
+    while taken.contains(ISO8601DateFormatter.string(from: time, timeZone: .current, formatOptions: [.withInternetDateTime]) + "\u{1}" + word) {
+        time = time.addingTimeInterval(1)
+    }
+    return time
+}
+
 public func pendingWords(_ all: [PendingWord], framedSince since: Date?) -> [PendingWord] {
     guard let since else { return all }
     return all.filter { ($0.date ?? .distantPast) >= since }
