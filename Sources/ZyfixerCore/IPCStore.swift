@@ -212,6 +212,10 @@ public func collectorReportsComposingOrPanelOpen(runDir: String) -> Bool {
 
 public func startWatchingParent(onExit: @escaping () -> Void) {
     let original = getppid()
+    if original == 1 {
+        DispatchQueue.main.async { onExit() }
+        return
+    }
     Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { timer in
         if getppid() != original {
             timer.invalidate()

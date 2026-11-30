@@ -193,6 +193,10 @@ public final class LogCollector {
     var restartWarning: String?
 
     func finish(skipComposingWait: Bool = false) {
+        finishOnce.run { finishNow(skipComposingWait: skipComposingWait) }
+    }
+
+    private func finishNow(skipComposingWait: Bool) {
         Reader?.stop()
         Reader = nil
         removePracticeAnswer()
@@ -243,6 +247,7 @@ public final class LogCollector {
         }
     }
     var isShuttingDown = false
+    private let finishOnce = RunOnce()
     var onShutdownComplete: (() -> Void)?
     public let shutdownStartedSem = DispatchSemaphore(value: 0)
 
