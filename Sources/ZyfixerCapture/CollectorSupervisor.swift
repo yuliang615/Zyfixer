@@ -201,7 +201,6 @@ final class HandoverKeyHold {
             return
         }
         tap = port
-        PermissionProbe.register(tap: port, name: "handoverHold")
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
@@ -219,7 +218,6 @@ final class HandoverKeyHold {
         let pass = Unmanaged.passUnretained(event)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-            PermissionProbe.note("tapDisabled handoverHold type=\(type.rawValue)")
             reconnectGuard?.forgetSentinel()
             lock.lock()
             awaitingSentinel = nil
@@ -232,7 +230,6 @@ final class HandoverKeyHold {
         if ReleaseSentinel.isSentinel(event) {
             lock.lock()
             if let awaited = awaitingSentinel, event.timestamp == awaited {
-                PermissionProbe.note("sentinel returned handoverHold after \((Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - Int64(awaited)) / 1000) us")
                 awaitingSentinel = nil
                 let waiting = !events.isEmpty
                 lock.unlock()
@@ -309,7 +306,10 @@ final class HandoverKeyHold {
         let waiting = !events.isEmpty
         lock.unlock()
         writeQuietly("\(clockStamp())　放行後的記號鍵 \(Int(ReleaseSentinel.waitLimit * 1000)) 毫秒沒有回來，直接放行接下來的鍵。\n", to: STDERR_FILENO)
-        if waiting { releaseQueuedBehindLastRelease() }
+        guard waiting else { return }
+        lock.lock(); let wrapUpWaiting = wrapUp.waiting; lock.unlock()
+        guard !TrackingHandover.active, !wrapUpWaiting else { return }
+        release(why: "放行後的記號鍵沒有回來", sentinel: false)
     }
 
     func suspend() {
@@ -352,7 +352,7 @@ final class HandoverKeyHold {
         release(why: "接在前一批放出的鍵後面")
     }
 
-    private func release(why: String) {
+    private func release(why: String, sentinel postSentinel: Bool = true) {
         releasing.lock(); defer { releasing.unlock() }
         lock.lock()
         guard let began = since else { lock.unlock(); return }
@@ -367,12 +367,11 @@ final class HandoverKeyHold {
             count += 1
             lock.lock()
         }
-        if let sentinel = ReleaseSentinel.make() {
+        if postSentinel, let sentinel = ReleaseSentinel.make() {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
             queue.asyncAfter(deadline: .now() + ReleaseSentinel.waitLimit) { [weak self] in self?.sentinelOverdue(sentinel.time) }
-            PermissionProbe.note("sentinel posted handoverHold ts=\(sentinel.time)")
             lock.lock()
         }
         since = nil

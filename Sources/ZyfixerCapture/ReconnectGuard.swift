@@ -408,7 +408,6 @@ final class ReconnectGuard {
     func takeOwnSentinel(_ event: CGEvent) -> Bool {
         lock.lock()
         guard let awaited = awaitingSentinel, event.timestamp == awaited else { lock.unlock(); return false }
-        PermissionProbe.note("sentinel returned reconnectGuard after \((Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - Int64(awaited)) / 1000) us")
         awaitingSentinel = nil
         let waiting = !held.isEmpty
         lock.unlock()
@@ -423,7 +422,11 @@ final class ReconnectGuard {
         lock.unlock()
         guard stillWaiting else { return }
         writeQuietly("\(Self.clock())　放行後的記號鍵 \(Int(ReleaseSentinel.waitLimit * 1000)) 毫秒沒有回來，直接放行接下來的鍵。\n", to: STDERR_FILENO)
-        forgetSentinel()
+        lock.lock()
+        awaitingSentinel = nil
+        let waiting = !held.isEmpty && !gate.isClosed
+        lock.unlock()
+        if waiting { release(why: "放行後的記號鍵沒有回來", sentinel: false) }
     }
 
     func dropHeld() {
@@ -446,7 +449,7 @@ final class ReconnectGuard {
         if waiting { worker.async { [weak self] in self?.releaseQueuedBehindLastRelease() } }
     }
 
-    private func release(why: String) {
+    private func release(why: String, sentinel postSentinel: Bool = true) {
         releasing.lock(); defer { releasing.unlock() }
         lock.lock()
         guard let began = heldSince else { lock.unlock(); return }
@@ -466,12 +469,11 @@ final class ReconnectGuard {
         }
         heldSince = nil
         heldForEscPause = false
-        if count > 0, !stopped, let sentinel = ReleaseSentinel.make() {
+        if postSentinel, count > 0, !stopped, let sentinel = ReleaseSentinel.make() {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
             worker.asyncAfter(deadline: .now() + ReleaseSentinel.waitLimit) { [weak self] in self?.sentinelOverdue(sentinel.time) }
-            PermissionProbe.note("sentinel posted reconnectGuard ts=\(sentinel.time)")
             lock.lock()
         }
         lock.unlock()

@@ -106,7 +106,6 @@ extension LogCollector {
             return false
         }
         framingTap = tap
-        PermissionProbe.register(tap: tap, name: "framing")
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
             self?.framingRunLoop = CFRunLoopGetCurrent()
@@ -127,7 +126,6 @@ extension LogCollector {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let framingTap { CGEvent.tapEnable(tap: framingTap, enable: true) }
-            PermissionProbe.note("tapDisabled framing type=\(type.rawValue)")
             heldKeys.forgetSentinel()
             let duringFraming = tapEvents > 0
             DispatchQueue.main.async { [weak self] in
@@ -460,7 +458,6 @@ final class HeldKeys {
         }
         if ReleaseSentinel.isSentinel(event) {
             guard let awaited = awaitingSentinel, event.timestamp == awaited else { return false }
-            PermissionProbe.note("sentinel returned framingHold after \((Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - Int64(awaited)) / 1000) us")
             awaitingSentinel = nil
             if let waiter = drainedWaiter {
                 drainedWaiter = nil
@@ -557,7 +554,14 @@ final class HeldKeys {
         lock.unlock()
         guard stillWaiting else { return }
         log?("放行後的記號鍵沒有回來，直接放行接下來的鍵", ["等了幾毫秒": Int(ReleaseSentinel.waitLimit * 1000)])
-        forgetSentinel()
+        lock.lock()
+        awaitingSentinel = nil
+        let waiting = !events.isEmpty && !closed
+        let waiter = drainedWaiter
+        drainedWaiter = nil
+        lock.unlock()
+        if let waiter { DispatchQueue.main.async(execute: waiter) }
+        if waiting, Self.holdOwner() == nil { release(why: "放行後的記號鍵沒有回來", sentinel: false) }
     }
 
     func dropAll(why: String) {
@@ -584,7 +588,7 @@ final class HeldKeys {
         lock.unlock()
     }
 
-    func release(why: String, closing: Bool = false) {
+    func release(why: String, closing: Bool = false, sentinel postSentinel: Bool = true) {
         releasing.lock(); defer { releasing.unlock() }
         lock.lock()
         guard let began = since else {
@@ -611,12 +615,11 @@ final class HeldKeys {
             if entry.isMouse { mouseCount += 1 }
             lock.lock()
         }
-        if let sentinel = ReleaseSentinel.make() {
+        if postSentinel, let sentinel = ReleaseSentinel.make() {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
             queue.asyncAfter(deadline: .now() + ReleaseSentinel.waitLimit) { [weak self] in self?.sentinelOverdue(sentinel.time) }
-            PermissionProbe.note("sentinel posted framingHold ts=\(sentinel.time)")
             lock.lock()
         }
         since = nil

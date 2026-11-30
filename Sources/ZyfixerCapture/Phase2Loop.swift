@@ -1030,7 +1030,6 @@ final class PostAddUndo {
             return
         }
         tap = port
-        PermissionProbe.register(tap: port, name: "escUndo")
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
             let rl = CFRunLoopGetCurrent()
@@ -1067,7 +1066,6 @@ final class PostAddUndo {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             writeQuietly("⚠ Esc 取消監聽曾被系統暫停，已重新啟用。\n", to: STDERR_FILENO)
-            PermissionProbe.note("tapDisabled escUndo type=\(type.rawValue)")
             return pass
         }
         let isMouseDown = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
