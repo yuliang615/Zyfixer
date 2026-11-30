@@ -85,11 +85,11 @@ public final class MirrorZhuyinController: NSObject, ZFFakeDelegate {
             return (nil, "注音的上一層沒有我們認得的建立方式（系統改過了）")
         }
         let fakeController = ZFFakeController()
-        typealias createController = @convention(c) (AnyObject, Selector, UInt, NSString, AnyObject) -> AnyObject?
+        typealias createController = @convention(c) (AnyObject, Selector, UInt, NSString, AnyObject) -> Unmanaged<AnyObject>?
         let imp = class_getMethodImplementation(clsObj, selectorCmd)
         let initSel = unsafeBitCast(imp, to: createController.self)
         guard let builtInstance = initSel(clsObj.perform(NSSelectorFromString("alloc")).takeUnretainedValue(), selectorCmd, 1,
-                          Self.inputMode as NSString, fakeController) as? NSObject else {
+                          Self.inputMode as NSString, fakeController)?.takeRetainedValue() as? NSObject else {
             return (nil, "注音的上一層建不起來")
         }
         let mirrorController = MirrorZhuyinController(upperEngine: builtInstance, controllerObj: fakeController)

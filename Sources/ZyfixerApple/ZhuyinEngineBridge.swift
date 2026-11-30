@@ -61,7 +61,7 @@ public final class ZhuyinEngineBridge {
         let emptyValue = clsObj.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
         guard let emptyValue,
               let builtInstance = (emptyValue as AnyObject).perform(NSSelectorFromString("initWithDelegate:"),
-                                                  with: delegateObj)?.takeUnretainedValue() else {
+                                                  with: delegateObj)?.takeRetainedValue() else {
             return (nil, "注音那一層建不起來")
         }
         let bridgeRef = ZhuyinEngineBridge(inside: builtInstance, delegateObj: delegateObj)
