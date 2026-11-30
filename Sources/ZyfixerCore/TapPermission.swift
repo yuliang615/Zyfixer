@@ -43,7 +43,6 @@ public enum TapPermission {
 public final class TapPermissionWatch {
     private let queue = DispatchQueue(label: "app.zyfixer.tapPermission")
     private var timer: DispatchSourceTimer?
-    private var observer: NSObjectProtocol?
     private var lost = false
     private let onChange: (Bool) -> Void
 
@@ -58,16 +57,11 @@ public final class TapPermissionWatch {
         t.setEventHandler { [weak self] in self?.check() }
         t.resume()
         timer = t
-        observer = DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: nil
-        ) { [weak self] _ in self?.queue.async { self?.check() } }
     }
 
     public func stop() {
         timer?.cancel()
         timer = nil
-        if let observer { DistributedNotificationCenter.default().removeObserver(observer) }
-        observer = nil
         queue.sync {
             if lost { TapPermission.setPaused(false) }
             lost = false
