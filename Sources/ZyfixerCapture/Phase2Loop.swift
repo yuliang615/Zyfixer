@@ -23,6 +23,7 @@ final class Phase2Loop {
     private var waitingForCommit = false
     private var addAllRequested = false
     private var undoRequested: (fromEsc: Bool, label: String)?
+    private var undoBusyRetried = false
     private var removeRequested = false
     private var lastAddedRecords: [PendingWord] = []
     private var removeLabel: String?
@@ -479,6 +480,7 @@ final class Phase2Loop {
             let outcome = UndoResultFile.read(file("撤回結果.txt")).flatMap { $0.ended >= began - 1 ? $0 : nil }
             switch outcome?.kind {
             case "done":
+                undoBusyRetried = false
                 lastActionTry = nil
                 undoRetryStop.succeeded()
                 note(fromEsc ? (label.isEmpty ? "已取消加入" : "已取消加入\(label)") : "已還原上次加入")
@@ -486,6 +488,16 @@ final class Phase2Loop {
                 say("撤回的時候你在組字，等你上字之後再撤回。")
                 nextActionAt = steadySeconds() + 1.5
                 undoRequested = (fromEsc, label)
+            case "busy" where !undoBusyRetried:
+                undoBusyRetried = true
+                writeQuietly("⚠ 撤回沒有做成（\(outcome?.sentence ?? "")），1.5 秒後再試一次。\n", to: STDERR_FILENO)
+                nextActionAt = steadySeconds() + 1.5
+                undoRequested = (fromEsc, label)
+            case "busy", "stopped", "noFlush":
+                undoBusyRetried = false
+                writeQuietly("⚠ 撤回沒有做成（\(outcome?.sentence ?? "")），停手，不改成只刪詞。\n", to: STDERR_FILENO)
+                note(outcome?.kind == "noFlush" ? "注音詞庫無回應"
+                     : (fromEsc ? "無法取消\(label.isEmpty ? "" : label)" : "還原失敗"))
             case .some(let kind) where kind == "none" || kind == "failed":
                 writeQuietly("⚠ 撤回沒有做成（結果 \(kind)：\(outcome?.sentence ?? "")，結束碼 \(status)）。\n", to: STDERR_FILENO)
                 if fromEsc {

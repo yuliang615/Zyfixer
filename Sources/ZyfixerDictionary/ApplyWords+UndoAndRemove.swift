@@ -36,7 +36,7 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
     print(ZhuyinFlush.describe(flushed))
     if case .notSeen = flushed {
         print("蘋果注音沒有把學到的寫回硬碟，硬碟上的不是最新的，這次不還原。")
-        result("failed", "蘋果注音沒有把學到的寫回硬碟，這次不還原。", backup: newest, writeTime: last.when); return
+        result("noFlush", "蘋果注音沒有把學到的寫回硬碟，這次不還原。", backup: newest, writeTime: last.when); return
     }
 
     let fm = FileManager.default
@@ -51,12 +51,12 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
         currentRows = rows
     case .failed(let why):
         print("讀不出你現在的詞庫（\(why)），比對不出那一次之後拿掉了哪些詞，這次不還原。")
-        result("failed", "讀不出現在的詞庫，這次不還原。", backup: newest, writeTime: last.when); return
+        result("busy", "讀不出現在的詞庫，這次不還原。", backup: newest, writeTime: last.when); return
     }
     if let current = currentRows {
         do { try fm.copyItem(atPath: backup, toPath: staged) } catch {
             print("複製不出那一份備份（\(error.localizedDescription)），這次不還原。")
-            result("failed", "複製不出備份，這次不還原。", backup: newest, writeTime: last.when); return
+            result("stopped", "複製不出備份，這次不還原。", backup: newest, writeTime: last.when); return
         }
         let stagedLex = staged + "/" + UserDictionaryStore.lexiconInBackup
         if !fm.fileExists(atPath: stagedLex) {
@@ -68,7 +68,7 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
             }
         } else {
             print("比對不出那一次之後從詞庫拿掉了哪些詞，這次不還原。")
-            result("failed", "比對不出那一次之後拿掉的詞，這次不還原。", backup: newest, writeTime: last.when); return
+            result("stopped", "比對不出那一次之後拿掉的詞，這次不還原。", backup: newest, writeTime: last.when); return
         }
     }
     if restoreFrom == staged {
@@ -116,7 +116,7 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
     let safety: String
     do { safety = try backUpBeforeUndo(home: home, lex: realLex, lm: realLM) } catch {
         print("撤回前備份現在的詞庫和學習資料失敗（\(error.localizedDescription)），這次不還原。")
-        result("failed", "撤回前備份失敗，這次不還原。", backup: newest, writeTime: last.when); return
+        result("stopped", "撤回前備份失敗，這次不還原。", backup: newest, writeTime: last.when); return
     }
     print("撤回前先把現在的詞庫和學習資料備份到 \(safety)。")
     let oldPids = AppleZhuyinDebugLog.appleZhuyinPIDs()
@@ -146,7 +146,7 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
         let back = sha(realLex) == sha(safety + "/" + absentLexiconEntry)
             && sha(realLM + "/dynamic.dat") == sha(safety + "/" + absentModelEntry + "/dynamic.dat")
         print(back ? "已經回到撤回前的狀態，詞庫和學習資料沒有變。" : "⚠ 現在的內容跟撤回前也不一樣，請看一下 \(safety)。")
-        result("failed", "放回備份時出錯（\(why)），" + (back ? "已經回到撤回前的狀態。" : "請看一下 \(safety)。"),
+        result("stopped", "放回備份時出錯（\(why)），" + (back ? "已經回到撤回前的狀態。" : "請看一下 \(safety)。"),
                backup: newest, writeTime: last.when)
         return
     }
@@ -155,7 +155,7 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
     print(ok ? "放回去了，詞庫和學習資料都跟那一次動手之前一模一樣。"
              : "⚠ 放回去之後的內容跟備份不一樣，請看一下 \(backup)。")
     if ok { noteUndone(runDir: runDir, backups: [newest]) }
-    result(ok ? "done" : "failed", ok ? "" : "放回去之後的內容跟備份不一樣，請看一下 \(backup)。", backup: newest, writeTime: last.when)
+    result(ok ? "done" : "stopped", ok ? "" : "放回去之後的內容跟備份不一樣，請看一下 \(backup)。", backup: newest, writeTime: last.when)
 
     print("")
     print("那幾個詞在記錄裡還標著「已經處理過」，所以不會自動再寫一次。")
