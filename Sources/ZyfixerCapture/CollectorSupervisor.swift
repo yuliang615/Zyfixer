@@ -197,6 +197,7 @@ final class HandoverKeyHold {
             return
         }
         tap = port
+        PermissionProbe.register(tap: port, name: "handoverHold")
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
@@ -214,6 +215,7 @@ final class HandoverKeyHold {
         let pass = Unmanaged.passUnretained(event)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            PermissionProbe.note("tapDisabled handoverHold type=\(type.rawValue)")
             reconnectGuard?.forgetSentinel()
             lock.lock()
             awaitingSentinel = nil
@@ -226,6 +228,7 @@ final class HandoverKeyHold {
         if ReleaseSentinel.isSentinel(event) {
             lock.lock()
             if let awaited = awaitingSentinel, event.timestamp == awaited {
+                PermissionProbe.note("sentinel returned handoverHold after \((Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - Int64(awaited)) / 1000) us")
                 awaitingSentinel = nil
                 let waiting = !events.isEmpty
                 lock.unlock()
@@ -325,6 +328,7 @@ final class HandoverKeyHold {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
+            PermissionProbe.note("sentinel posted handoverHold ts=\(sentinel.time)")
             lock.lock()
         }
         since = nil

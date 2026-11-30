@@ -9,6 +9,8 @@ import ZyfixerTracker
 public enum ZyfixerProductionCLI {
     public static func run() -> Never {
         validateSharedFlags()
+        PermissionProbe.start(role: args.contains("--app") ? "main" : args.contains("--window") ? "window"
+            : args.contains(CollectorSupervisor.workerFlag) ? "worker" : args.contains("--watch-parent") ? "supervisor" : "tool")
 
         let projectDir = arg("--project", FileManager.default.currentDirectoryPath)
         let runDir = arg("--run-dir", (projectDir as NSString).appendingPathComponent("run"))

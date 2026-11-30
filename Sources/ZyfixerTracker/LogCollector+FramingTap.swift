@@ -69,6 +69,7 @@ extension LogCollector {
             return "建立不了框選用的鍵盤監聽，請到「系統設定 → 隱私權與安全性 → 輔助使用」把「Zyfixer」打開"
         }
         framingTap = tap
+        PermissionProbe.register(tap: tap, name: "framing")
         _ = heldKeys
         tapView.setZhuyinActive(Self.currentInputSourceIsZhuyin())
         DistributedNotificationCenter.default().addObserver(
@@ -102,6 +103,7 @@ extension LogCollector {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let framingTap { CGEvent.tapEnable(tap: framingTap, enable: true) }
+            PermissionProbe.note("tapDisabled framing type=\(type.rawValue)")
             heldKeys.forgetSentinel()
             let duringFraming = tapEvents > 0
             DispatchQueue.main.async { [weak self] in
@@ -434,6 +436,7 @@ final class HeldKeys {
         }
         if ReleaseSentinel.isSentinel(event) {
             guard let awaited = awaitingSentinel, event.timestamp == awaited else { return false }
+            PermissionProbe.note("sentinel returned framingHold after \((Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - Int64(awaited)) / 1000) us")
             awaitingSentinel = nil
             if let waiter = drainedWaiter {
                 drainedWaiter = nil
@@ -561,6 +564,7 @@ final class HeldKeys {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
+            PermissionProbe.note("sentinel posted framingHold ts=\(sentinel.time)")
             lock.lock()
         }
         since = nil

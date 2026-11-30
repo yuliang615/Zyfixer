@@ -408,6 +408,7 @@ final class ReconnectGuard {
     func takeOwnSentinel(_ event: CGEvent) -> Bool {
         lock.lock()
         guard let awaited = awaitingSentinel, event.timestamp == awaited else { lock.unlock(); return false }
+        PermissionProbe.note("sentinel returned reconnectGuard after \((Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - Int64(awaited)) / 1000) us")
         awaitingSentinel = nil
         let waiting = !held.isEmpty
         lock.unlock()
@@ -447,6 +448,7 @@ final class ReconnectGuard {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
+            PermissionProbe.note("sentinel posted reconnectGuard ts=\(sentinel.time)")
             lock.lock()
         }
         lock.unlock()

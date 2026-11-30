@@ -36,6 +36,7 @@ final class ComposingSyncAnswerer {
                 return Unmanaged.passUnretained(event)
             }, userInfo: nil) else { return false }
         letThroughTap = tap
+        PermissionProbe.register(tap: tap, name: "letThrough")
         let thread = Thread {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
@@ -58,6 +59,7 @@ final class ComposingSyncAnswerer {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let letThroughTap { CGEvent.tapEnable(tap: letThroughTap, enable: true) }
+            PermissionProbe.note("tapDisabled letThrough type=\(type.rawValue)")
         case .keyDown:
             guard !event.flags.contains(.maskCommand), !WakeKey.isWake(event), isZhuyinField() else { return }
             noteKeyLetThrough(keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)))
