@@ -17,7 +17,7 @@ struct MenuData {
 
 func collectMenuData(runDir: String, includeFullMenu: Bool) -> MenuData {
     var menuData = MenuData(
-        hasAccessibilityPermission: AXIsProcessTrusted(),
+        hasAccessibilityPermission: AXIsProcessTrusted() && !TapPermission.paused,
         currentVal: Date())
 
     menuData.pendingWordCount = groupPendingWords(readPendingWords(runDir: runDir)).count
@@ -180,6 +180,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             statusItem.menu = statusMenu
             updateStatusIcon()
             watchStatusFile()
+            TapPermission.observe(queue: .main) { [weak self] _ in self?.updateStatusIcon() }
         }
     }
 

@@ -174,7 +174,7 @@ final class MainWindowModel: ObservableObject {
 
         let pretendMissing = preview?.missingPermissions ?? []
         var missing = 0
-        accessibility = AXIsProcessTrusted() && !pretendMissing.contains("輔助使用")
+        accessibility = AXIsProcessTrusted() && !TapPermission.paused && !pretendMissing.contains("輔助使用")
         if !accessibility { missing += 1 }
         switch pretendMissing.contains("完整磁碟取用權限") ? .missing : SystemPermissions.fullDiskAccess() {
         case .granted: diskAccess = .granted
@@ -616,6 +616,7 @@ final class MainWindowModel: ObservableObject {
             directoryWatch = source
             rewatchFiles()
         }
+        TapPermission.observe(queue: .main) { [weak self] _ in self?.refresh() }
         let watchedRunDir = runDir
         statusNotificationObserver = DistributedNotificationCenter.default().addObserver(
             forName: IPCStore.statusChangedNotification, object: nil, queue: .main

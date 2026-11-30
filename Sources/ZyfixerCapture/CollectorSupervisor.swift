@@ -46,6 +46,10 @@ enum CollectorSupervisor {
         reconnectGuard = guardKeys
         atexit_b { guardKeys.stop() }
         handoverHold = HandoverKeyHold(reconnectGuard: guardKeys)
+        TapPermission.observe(queue: .main) { paused in
+            if paused { handoverHold?.suspend() } else { handoverHold?.resume() }
+        }
+        if TapPermission.paused { handoverHold?.suspend() }
         guard startWorker() else { exit(3) }
 
         QuitRequestHandler.install(mayTurnOff: { true })
@@ -297,6 +301,45 @@ final class HandoverKeyHold {
         timer.resume()
     }
 
+    private func sentinelOverdue(_ time: CGEventTimestamp) {
+        lock.lock()
+        guard awaitingSentinel == time,
+              ReleaseSentinel.overdue(posted: time, now: clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) else { lock.unlock(); return }
+        awaitingSentinel = nil
+        let waiting = !events.isEmpty
+        lock.unlock()
+        writeQuietly("\(clockStamp())　放行後的記號鍵 \(Int(ReleaseSentinel.waitLimit * 1000)) 毫秒沒有回來，直接放行接下來的鍵。\n", to: STDERR_FILENO)
+        if waiting { releaseQueuedBehindLastRelease() }
+    }
+
+    func suspend() {
+        lock.lock()
+        let t = tap
+        tap = nil
+        let count = events.count
+        events.removeAll()
+        since = nil
+        awaitingSentinel = nil
+        let old = watchdog
+        watchdog = nil
+        lock.unlock()
+        old?.cancel()
+        guard let t else { return }
+        CGEvent.tapEnable(tap: t, enable: false)
+        CFMachPortInvalidate(t)
+        reconnectGuard?.dropHeld()
+        writeQuietly("\(clockStamp())　輔助使用權限沒了：交接扣鍵的監聽先拆掉（丟掉 \(count) 個暫扣的事件），權限回來再裝。\n", to: STDERR_FILENO)
+    }
+
+    func resume() {
+        lock.lock()
+        let has = tap != nil
+        lock.unlock()
+        guard !has else { return }
+        install()
+        writeQuietly("\(clockStamp())　輔助使用權限回來了：交接扣鍵的監聽重新裝好。\n", to: STDERR_FILENO)
+    }
+
     func releaseNow(why: String) {
         TrackingHandover.end()
         lock.lock(); wrapUp.stopWaiting(); wrapUpSince = nil; lock.unlock()
@@ -328,6 +371,7 @@ final class HandoverKeyHold {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
+            queue.asyncAfter(deadline: .now() + ReleaseSentinel.waitLimit) { [weak self] in self?.sentinelOverdue(sentinel.time) }
             PermissionProbe.note("sentinel posted handoverHold ts=\(sentinel.time)")
             lock.lock()
         }

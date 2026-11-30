@@ -52,6 +52,43 @@ extension LogCollector {
     }
 
     public func enableFramingGesture() -> String? {
+        guard installFramingTap() else {
+            return "建立不了框選用的鍵盤監聽，請到「系統設定 → 隱私權與安全性 → 輔助使用」把「Zyfixer」打開"
+        }
+        _ = heldKeys
+        tapView.setZhuyinActive(Self.currentInputSourceIsZhuyin())
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.tapView.setZhuyinActive(Self.currentInputSourceIsZhuyin())
+        }
+        FramingToast.configure(runDir: runDir)
+        tracker.framedWordTaken = { [weak self] word in self?.recordFramedWord(word) }
+        tracker.framedWordRefused = { [weak self] reason, keys, kind in self?.recordRefusedFraming(reason, keys: keys, kind: kind) }
+        tracker.isSecureInputOn = { IsSecureEventInputEnabled() }
+        log.write("框選造詞已啟用", [:])
+        return nil
+    }
+
+    public func suspendTaps() {
+        guard framingTap != nil else { return }
+        closeTaps()
+        heldKeys.dropAll(why: "輔助使用權限沒了")
+        log.write("輔助使用權限沒了，先拆掉鍵盤監聽", [:])
+    }
+
+    public func resumeTaps() {
+        guard framingTap == nil else { return }
+        guard installFramingTap() else {
+            log.write("輔助使用權限回來了，但鍵盤監聽還建不起來", [:])
+            return
+        }
+        _ = ComposingSyncAnswerer.shared.restartWatchingKeysLetThrough()
+        log.write("輔助使用權限回來了，鍵盤監聽重新裝好", [:])
+    }
+
+    private func installFramingTap() -> Bool {
         let mask = [
             CGEventType.keyDown, .keyUp, .flagsChanged,
             .leftMouseDown, .leftMouseUp, .leftMouseDragged,
@@ -66,19 +103,10 @@ extension LogCollector {
                     Unmanaged<LogCollector>.fromOpaque(info).takeUnretainedValue().framingTapReceived(type, event)
                 }
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            return "建立不了框選用的鍵盤監聽，請到「系統設定 → 隱私權與安全性 → 輔助使用」把「Zyfixer」打開"
+            return false
         }
         framingTap = tap
         PermissionProbe.register(tap: tap, name: "framing")
-        _ = heldKeys
-        tapView.setZhuyinActive(Self.currentInputSourceIsZhuyin())
-        DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-            object: nil, queue: .main
-        ) { [weak self] _ in
-            self?.tapView.setZhuyinActive(Self.currentInputSourceIsZhuyin())
-        }
-        FramingToast.configure(runDir: runDir)
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
             self?.framingRunLoop = CFRunLoopGetCurrent()
@@ -91,11 +119,7 @@ extension LogCollector {
         thread.qualityOfService = .userInteractive
         thread.start()
         ready.wait()
-        tracker.framedWordTaken = { [weak self] word in self?.recordFramedWord(word) }
-        tracker.framedWordRefused = { [weak self] reason, keys, kind in self?.recordRefusedFraming(reason, keys: keys, kind: kind) }
-        tracker.isSecureInputOn = { IsSecureEventInputEnabled() }
-        log.write("框選造詞已啟用", [:])
-        return nil
+        return true
     }
 
     func framingTapReceived(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -526,6 +550,33 @@ final class HeldKeys {
         if waiting { queue.async { [weak self] in self?.releaseQueuedBehindLastRelease() } }
     }
 
+    private func sentinelOverdue(_ time: CGEventTimestamp) {
+        lock.lock()
+        let stillWaiting = awaitingSentinel == time
+            && ReleaseSentinel.overdue(posted: time, now: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        lock.unlock()
+        guard stillWaiting else { return }
+        log?("放行後的記號鍵沒有回來，直接放行接下來的鍵", ["等了幾毫秒": Int(ReleaseSentinel.waitLimit * 1000)])
+        forgetSentinel()
+    }
+
+    func dropAll(why: String) {
+        lock.lock()
+        let count = events.count
+        events.removeAll()
+        since = nil
+        awaitingSentinel = nil
+        activeHoldPID = nil
+        filter.reset()
+        watchdog?.cancel()
+        watchdog = nil
+        let waiter = drainedWaiter
+        drainedWaiter = nil
+        lock.unlock()
+        if let waiter { DispatchQueue.main.async(execute: waiter) }
+        log?("丟掉暫扣的按鍵", ["幾個事件": count, "為什麼": why])
+    }
+
     func whenDrained(_ done: @escaping () -> Void) {
         lock.lock()
         if awaitingSentinel == nil { lock.unlock(); DispatchQueue.main.async(execute: done); return }
@@ -564,6 +615,7 @@ final class HeldKeys {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
+            queue.asyncAfter(deadline: .now() + ReleaseSentinel.waitLimit) { [weak self] in self?.sentinelOverdue(sentinel.time) }
             PermissionProbe.note("sentinel posted framingHold ts=\(sentinel.time)")
             lock.lock()
         }

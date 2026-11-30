@@ -17,6 +17,7 @@ final class Phase2Loop {
     private var lastTry: Double?
     private var nextAutoRetryAt: Double = 0
     private var postAddUndo: PostAddUndo?
+    private var tapPermissionWatch: TapPermissionWatch?
     private let undoLabelLock = NSLock()
     private var escUndoLabel: String?
     private var waitingForCommit = false
@@ -246,6 +247,17 @@ final class Phase2Loop {
                 DispatchQueue.main.async { self.note("正在取消\(label)⋯", seconds: 3.0) }
             }
         )
+        tapPermissionWatch = TapPermissionWatch { [weak self] lost in
+            if lost {
+                self?.postAddUndo?.suspend()
+                writeQuietly("⚠ 輔助使用權限沒了：先拆掉所有鍵盤監聽，權限回來會自己接回去。\n", to: STDERR_FILENO)
+            } else {
+                self?.postAddUndo?.resume()
+                writeQuietly("輔助使用權限回來了，鍵盤監聽重新接上。\n", to: STDERR_FILENO)
+            }
+            self?.wakeSignal.poke()
+        }
+        tapPermissionWatch?.start()
 
         watchRunFolder()
         listLeftOver()
@@ -284,7 +296,8 @@ final class Phase2Loop {
                 }
 
                 let actionRetryAllowed = lastActionTry.map({ now - $0 >= Double(retryGap) }) ?? true
-                if (undoRequested != nil || removeRequested) && actionRetryAllowed && now >= nextActionAt && composingNow() == "沒有" {
+                let tapsLost = TapPermission.paused
+                if (undoRequested != nil || removeRequested) && !tapsLost && actionRetryAllowed && now >= nextActionAt && composingNow() == "沒有" {
                     if let undo = undoRequested {
                         undoRequested = nil
                         runUndo(fromEsc: undo.fromEsc, label: undo.label)
@@ -297,7 +310,7 @@ final class Phase2Loop {
 
                 if retryStop.stoppedFor != nil { retryStop.waitingWords(wordsKey(waitingGroups(framedSince: nil))) }
                 let retryAllowed = now >= nextAutoRetryAt && (lastTry.map({ now - $0 >= Double(retryGap) }) ?? true)
-                let addsBlocked = undoRequested != nil || (postAddUndo?.isArmed ?? false)
+                let addsBlocked = tapsLost || undoRequested != nil || (postAddUndo?.isArmed ?? false)
                 if addAllRequested && retryAllowed && !addsBlocked {
                     if waitingGroups(framedSince: nil).isEmpty {
                         addAllRequested = false
@@ -324,10 +337,11 @@ final class Phase2Loop {
                 }
 
                 let somethingWaits = waitingForCommit || addAllRequested || undoRequested != nil || removeRequested
-                let waitSeconds: TimeInterval = somethingWaits ? 0.15 : (wordsWaiting() > 0 ? 0.25 : 1.0)
+                let waitSeconds: TimeInterval = tapsLost ? 1.0 : somethingWaits ? 0.15 : (wordsWaiting() > 0 ? 0.25 : 1.0)
                 wakeSignal.wait(upTo: waitSeconds) {
                     self.commandArrived() || self.escUndoWaiting()
                         || (!somethingWaits
+                            && !TapPermission.paused
                             && !(self.postAddUndo?.isArmed ?? false)
                             && self.steadySeconds() >= self.nextAutoRetryAt
                             && (self.lastTry.map({ self.steadySeconds() - $0 >= Double(self.retryGap) }) ?? true)
@@ -665,6 +679,7 @@ final class Phase2Loop {
 
     private func writeNow(reason: String, all: Bool, announce: Bool = true) {
         postAddUndo?.beginWrite()
+        defer { postAddUndo?.endWriteIfNotArmed() }
         let began = Int(Date().timeIntervalSince1970)
         try? FileManager.default.removeItem(atPath: applyOutput)
         let since: Int? = nil
@@ -790,6 +805,8 @@ final class Phase2Loop {
         cleanupLock.lock(); defer { cleanupLock.unlock() }
         guard !cleaned else { return }
         cleaned = true
+        tapPermissionWatch?.stop()
+        tapPermissionWatch = nil
         postAddUndo?.stop()
         postAddUndo = nil
         runningTools.closeAndWait { say("等寫進詞庫（或撤回）的那一步做完再收尾⋯⋯") }
@@ -888,13 +905,14 @@ final class PostAddUndo {
     private var label = ""
     private var tap: CFMachPort?
     private var runLoop: CFRunLoop?
+    private var suspended = false
+    private let tapQueue = DispatchQueue(label: "app.zyfixer.escUndoTap")
     private let isComposingOrPanelOpen: () -> Bool
     private let onCancel: (String) -> Void
 
     init(isComposingOrPanelOpen: @escaping () -> Bool, onCancel: @escaping (String) -> Void) {
         self.isComposingOrPanelOpen = isComposingOrPanelOpen
         self.onCancel = onCancel
-        install()
     }
 
     var canCancel: Bool {
@@ -908,10 +926,18 @@ final class PostAddUndo {
         self.armed = tap != nil && !actedDuringWrite
         watchingWrite = false
         actedDuringWrite = false
+        let idle = !armed
         lock.unlock()
+        if idle { removeTapLater() }
     }
 
     func beginWrite() {
+        tapQueue.sync {
+            lock.lock()
+            let need = tap == nil && !suspended
+            lock.unlock()
+            if need { install() }
+        }
         lock.lock()
         armed = false
         label = ""
@@ -920,11 +946,56 @@ final class PostAddUndo {
         lock.unlock()
     }
 
+    func endWriteIfNotArmed() {
+        lock.lock()
+        guard !armed, watchingWrite else { lock.unlock(); return }
+        watchingWrite = false
+        actedDuringWrite = false
+        lock.unlock()
+        removeTapLater()
+    }
+
     func disarm() {
         lock.lock()
         armed = false
         label = ""
+        let idle = !watchingWrite
         lock.unlock()
+        if idle { removeTapLater() }
+    }
+
+    func suspend() {
+        tapQueue.sync { suspended = true }
+        lock.lock()
+        armed = false
+        label = ""
+        watchingWrite = false
+        actedDuringWrite = false
+        lock.unlock()
+        tapQueue.sync { removeTapIfIdle() }
+    }
+
+    func resume() {
+        tapQueue.sync { suspended = false }
+    }
+
+    private func removeTapLater() {
+        tapQueue.async { [weak self] in self?.removeTapIfIdle() }
+    }
+
+    private func removeTapIfIdle() {
+        lock.lock()
+        guard !armed, !watchingWrite else { lock.unlock(); return }
+        let t = tap
+        tap = nil
+        let rl = runLoop
+        runLoop = nil
+        lock.unlock()
+        if let t {
+            CGEvent.tapEnable(tap: t, enable: false)
+            CFMachPortInvalidate(t)
+        }
+        if let rl { CFRunLoopStop(rl) }
     }
 
     var isArmed: Bool {
@@ -933,13 +1004,12 @@ final class PostAddUndo {
     }
 
     func stop() {
-        disarm()
         lock.lock()
-        let t = tap; tap = nil
-        let rl = runLoop; runLoop = nil
+        armed = false
+        label = ""
+        watchingWrite = false
         lock.unlock()
-        if let t { CFMachPortInvalidate(t) }
-        if let rl { CFRunLoopStop(rl) }
+        tapQueue.sync { removeTapIfIdle() }
     }
 
     private func install() {

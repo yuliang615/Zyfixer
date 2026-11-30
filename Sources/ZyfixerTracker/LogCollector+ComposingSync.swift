@@ -48,6 +48,10 @@ final class ComposingSyncAnswerer {
         return true
     }
 
+    func restartWatchingKeysLetThrough() -> Bool {
+        startWatchingKeysLetThrough(isZhuyinField: isZhuyinField)
+    }
+
     func stopWatchingKeysLetThrough() {
         guard let tap = letThroughTap else { return }
         letThroughTap = nil

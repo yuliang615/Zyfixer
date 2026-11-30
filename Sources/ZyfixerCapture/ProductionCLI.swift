@@ -194,6 +194,12 @@ public enum ZyfixerProductionCLI {
                 return false
             }
             runningCollector = collector
+            if enableGesture {
+                TapPermission.observe(queue: .main) { paused in
+                    if paused { collector.suspendTaps() } else { collector.resumeTaps() }
+                }
+                if TapPermission.paused { collector.suspendTaps() }
+            }
             try? "\(getppid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
             let logNote = collector.log.path.isEmpty ? "，詳細診斷紀錄已關閉" : "，紀錄寫到 \(collector.log.path)"
             writeQuietly("抓字程式已啟動（照蘋果注音的除錯紀錄跟著打\(enableGesture ? "，可以框選造詞" : "")）\(logNote)\n")

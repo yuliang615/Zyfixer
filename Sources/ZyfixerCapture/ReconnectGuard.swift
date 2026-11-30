@@ -416,6 +416,28 @@ final class ReconnectGuard {
         return true
     }
 
+    private func sentinelOverdue(_ time: CGEventTimestamp) {
+        lock.lock()
+        let stillWaiting = awaitingSentinel == time
+            && ReleaseSentinel.overdue(posted: time, now: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        lock.unlock()
+        guard stillWaiting else { return }
+        writeQuietly("\(Self.clock())　放行後的記號鍵 \(Int(ReleaseSentinel.waitLimit * 1000)) 毫秒沒有回來，直接放行接下來的鍵。\n", to: STDERR_FILENO)
+        forgetSentinel()
+    }
+
+    func dropHeld() {
+        lock.lock()
+        held.removeAll()
+        heldSince = nil
+        heldForEscPause = false
+        awaitingSentinel = nil
+        let pause = escPauseTimer
+        escPauseTimer = nil
+        lock.unlock()
+        pause?.cancel()
+    }
+
     func forgetSentinel() {
         lock.lock()
         awaitingSentinel = nil
@@ -448,6 +470,7 @@ final class ReconnectGuard {
             awaitingSentinel = sentinel.time
             lock.unlock()
             sentinel.event.post(tap: .cgSessionEventTap)
+            worker.asyncAfter(deadline: .now() + ReleaseSentinel.waitLimit) { [weak self] in self?.sentinelOverdue(sentinel.time) }
             PermissionProbe.note("sentinel posted reconnectGuard ts=\(sentinel.time)")
             lock.lock()
         }

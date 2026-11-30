@@ -60,8 +60,6 @@ public enum PermissionProbe {
         if changed || beat { lastState = state; lastBeat = Date() }
         lock.unlock()
         if changed { write("state \(state)") } else if beat { write("same \(state)") }
-        if made == "nil" { tearDown() }
-        if made == "ok" { rebuildIfTornDown() }
     }
 
     private static func tearDown() {

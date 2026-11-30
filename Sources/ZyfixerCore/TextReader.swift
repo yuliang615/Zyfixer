@@ -374,6 +374,12 @@ public enum ReleaseSentinel {
     public static func isSentinel(_ event: CGEvent) -> Bool {
         event.getIntegerValueField(.eventSourceUserData) == mark
     }
+
+    public static let waitLimit: TimeInterval = 0.5
+
+    public static func overdue(posted: CGEventTimestamp, now: UInt64) -> Bool {
+        now >= posted && Double(now - posted) / 1e9 >= waitLimit
+    }
 }
 
 public enum WakeKey {
