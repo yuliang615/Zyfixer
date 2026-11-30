@@ -57,17 +57,33 @@ func lexiconReading(of word: String, lexicon: String) -> [String]? {
     return syllables
 }
 
-func lexiconRowKeys(_ lexicon: String) -> Set<Data>? {
+enum LexiconKeysRead {
+    case missing
+    case rows(Set<Data>)
+    case failed(String)
+}
+
+func lexiconRowKeys(_ lexicon: String) -> LexiconKeysRead {
+    guard FileManager.default.fileExists(atPath: lexicon) else { return .missing }
     var database: OpaquePointer?
-    guard FileManager.default.fileExists(atPath: lexicon),
-          sqlite3_open_v2(lexicon, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let database else { return nil }
+    guard sqlite3_open_v2(lexicon, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let database else {
+        sqlite3_close(database)
+        return .failed("打不開詞庫")
+    }
     defer { sqlite3_close(database) }
     var statement: OpaquePointer?
-    guard sqlite3_prepare_v2(database, "SELECT Reading, Surface FROM Words", -1, &statement, nil) == SQLITE_OK else { return nil }
+    guard sqlite3_prepare_v2(database, "SELECT Reading, Surface FROM Words", -1, &statement, nil) == SQLITE_OK else {
+        return .failed("讀不出詞庫（\(String(cString: sqlite3_errmsg(database)))）")
+    }
     defer { sqlite3_finalize(statement) }
     var keys = Set<Data>()
-    while sqlite3_step(statement) == SQLITE_ROW { keys.insert(lexiconRowKey(statement)) }
-    return keys
+    var step = sqlite3_step(statement)
+    while step == SQLITE_ROW {
+        keys.insert(lexiconRowKey(statement))
+        step = sqlite3_step(statement)
+    }
+    guard step == SQLITE_DONE else { return .failed("詞庫沒有讀完（\(String(cString: sqlite3_errmsg(database)))）") }
+    return .rows(keys)
 }
 
 private func lexiconRowKey(_ statement: OpaquePointer?) -> Data {
@@ -86,7 +102,9 @@ func deleteRows(notIn keep: Set<Data>, lexicon: String) -> [String]? {
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(database, "SELECT rowid, Reading, Surface FROM Words", -1, &statement, nil) == SQLITE_OK else { return nil }
     var doomed: [(Int64, String)] = []
-    while sqlite3_step(statement) == SQLITE_ROW {
+    var step = sqlite3_step(statement)
+    while step == SQLITE_ROW {
+        defer { step = sqlite3_step(statement) }
         let reading = sqlite3_column_blob(statement, 1).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 1))) } ?? Data()
         let surface = sqlite3_column_blob(statement, 2).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 2))) } ?? Data()
         guard !keep.contains(reading + Data([0xFF, 0xFF, 0xFF, 0xFF]) + surface) else { continue }
@@ -94,6 +112,7 @@ func deleteRows(notIn keep: Set<Data>, lexicon: String) -> [String]? {
         doomed.append((sqlite3_column_int64(statement, 0), word))
     }
     sqlite3_finalize(statement)
+    guard step == SQLITE_DONE else { return nil }
     guard !doomed.isEmpty else { return [] }
     var delete: OpaquePointer?
     guard sqlite3_prepare_v2(database, "DELETE FROM Words WHERE rowid = ?1", -1, &delete, nil) == SQLITE_OK else { return nil }

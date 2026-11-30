@@ -50,11 +50,14 @@ private func rewriteLexdbZhuyin(lexdb: String, word: String, to new: (reading: D
     let surface = Data(word.utf8)
     _ = surface.withUnsafeBytes { sqlite3_bind_blob(find, 1, $0.baseAddress, Int32(surface.count), transient) }
     var token: Int64?
-    while sqlite3_step(find) == SQLITE_ROW {
+    var step = sqlite3_step(find)
+    while step == SQLITE_ROW {
         let reading = sqlite3_column_blob(find, 1).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(find, 1))) } ?? Data()
         if matches(reading) { token = sqlite3_column_int64(find, 0); break }
+        step = sqlite3_step(find)
     }
     sqlite3_finalize(find)
+    if token == nil, step != SQLITE_DONE { return .failure(failure("詞表沒有讀完")) }
     guard let token else { return .success(nil) }
 
     var update: OpaquePointer?
@@ -226,8 +229,11 @@ func lexiconRows(_ lexicon: String) -> [LexiconRow]? {
         return UserDictionaryStore.text(fromUTF16: bytes, count: Int(sqlite3_column_bytes(statement, column)))
     }
     var rows: [LexiconRow] = []
-    while sqlite3_step(statement) == SQLITE_ROW {
+    var step = sqlite3_step(statement)
+    while step == SQLITE_ROW {
         rows.append(LexiconRow(reading: text(0) ?? "", surface: text(1) ?? "", syllableLengths: withSyllables ? text(2) : nil))
+        step = sqlite3_step(statement)
     }
+    guard step == SQLITE_DONE else { return nil }
     return rows
 }

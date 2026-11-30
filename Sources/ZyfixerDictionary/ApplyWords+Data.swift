@@ -41,9 +41,9 @@ func makeCopy(named: String, from backup: String?, lex: String, lm: String) thro
     return base
 }
 
-func removeLeftoverJournals(of path: String) {
-    for suffix in ["-journal", "-wal", "-shm"] where FileManager.default.fileExists(atPath: path + suffix) {
-        try? FileManager.default.removeItem(atPath: path + suffix)
+func removeLeftoverJournals(of path: String) throws {
+    for suffix in ["-journal", "-wal", "-shm"] where try somethingExists(at: path + suffix) {
+        try FileManager.default.removeItem(atPath: path + suffix)
         print("（拿掉舊的 \((path as NSString).lastPathComponent)\(suffix)：蘋果注音被結束時正在寫這個檔留下的，留著會把剛換上的檔改壞。）")
     }
 }
@@ -126,31 +126,55 @@ func installModelFolder(_ source: String, at destination: String) throws {
     }
 }
 
+func backUpBeforeUndo(home: String, lex: String, lm: String) throws -> String {
+    let fm = FileManager.default
+    let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+        .replacingOccurrences(of: "-", with: "")
+    var path = (BackupStore.defaultRoot(realHome: home) as NSString)
+        .appendingPathComponent("phase2-undo-\(stamp)-\(Int(Date().timeIntervalSince1970))")
+    if fm.fileExists(atPath: path) {
+        var n = 2
+        while fm.fileExists(atPath: "\(path)-\(n)") { n += 1 }
+        path += "-\(n)"
+    }
+    do { try copyLearning(lex: lex, lm: lm, into: path) } catch {
+        try? fm.removeItem(atPath: path)
+        throw error
+    }
+    return path
+}
+
 let modelFiles = ["dynamic.dat", "cache.dat", "meta.dat", "lexdb.dat", "tags.dat", "Info.plist"]
 
-func restore(backup: String, lex: String, lm: String) {
-    let fm = FileManager.default
+func restore(backup: String, lex: String, lm: String) throws {
     finishWhatFollowsWhateverComes()
     killZhuyin()
-    let absent = absentInBackup(backup)
-    removeLeftoverJournals(of: lex)
-    if absent.contains(absentLexiconEntry) {
-        try? fm.removeItem(atPath: lex)
-    } else {
-        try? replace(backup + "/" + absentLexiconEntry, into: lex)
+    defer { killZhuyinStartedDuringSwap() }
+    try restoreFiles(backup: backup, lex: lex, lm: lm)
+}
+
+func restoreFiles(backup: String, lex: String, lm: String) throws {
+    let fm = FileManager.default
+    func remove(_ path: String) throws {
+        if try somethingExists(at: path) { try fm.removeItem(atPath: path) }
     }
-    if absent.contains(absentModelEntry) {
-        removeLeftoverJournals(of: lm + "/lexdb.dat")
-        try? fm.removeItem(atPath: lm)
+    let absent = absentInBackup(backup)
+    try removeLeftoverJournals(of: lex)
+    if absent.contains(absentLexiconEntry) {
+        try remove(lex)
     } else {
-        removeLeftoverJournals(of: lm + "/lexdb.dat")
+        try replace(backup + "/" + absentLexiconEntry, into: lex)
+    }
+    try removeLeftoverJournals(of: lm + "/lexdb.dat")
+    if absent.contains(absentModelEntry) {
+        try remove(lm)
+    } else {
         for f in modelFiles {
             let s = backup + "/" + absentModelEntry + "/" + f
-            if fm.fileExists(atPath: s) { try? replace(s, into: lm + "/" + f) }
-            else if fm.fileExists(atPath: lm + "/" + f) { try? fm.removeItem(atPath: lm + "/" + f) }
+            if fm.fileExists(atPath: s) { try replace(s, into: lm + "/" + f) }
+            else { try remove(lm + "/" + f) }
         }
     }
-    killZhuyinStartedDuringSwap()
 }
 
 func finishWhatFollowsWhateverComes() {
@@ -259,13 +283,16 @@ func lexdbRows(_ path: String) -> Result<[Int64: LexdbRow], LexdbReadFailure> {
     guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return .failure(LexdbReadFailure(why: "讀不出 Words 表")) }
     defer { sqlite3_finalize(stmt) }
     var rows: [Int64: LexdbRow] = [:]
-    while sqlite3_step(stmt) == SQLITE_ROW {
+    var step = sqlite3_step(stmt)
+    while step == SQLITE_ROW {
+        defer { step = sqlite3_step(stmt) }
         let columns: [Data?] = (1...5).map { i in
             guard let p = sqlite3_column_blob(stmt, Int32(i)) else { return nil }
             return Data(bytes: p, count: Int(sqlite3_column_bytes(stmt, Int32(i))))
         }
         rows[sqlite3_column_int64(stmt, 0)] = LexdbRow(columns: columns)
     }
+    guard step == SQLITE_DONE else { return .failure(LexdbReadFailure(why: "詞表沒有讀完（\(String(cString: sqlite3_errmsg(db)))）")) }
     return .success(rows)
 }
 

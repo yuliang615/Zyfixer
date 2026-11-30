@@ -34,14 +34,30 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
 
     let flushed = ZhuyinFlush.flushAndWait()
     print(ZhuyinFlush.describe(flushed))
-    var diskIsCurrent = true
-    if case .notSeen = flushed { diskIsCurrent = false }
+    if case .notSeen = flushed {
+        print("蘋果注音沒有把學到的寫回硬碟，硬碟上的不是最新的，這次不還原。")
+        result("failed", "蘋果注音沒有把學到的寫回硬碟，這次不還原。", backup: newest, writeTime: last.when); return
+    }
 
     let fm = FileManager.default
     let staged = (NSTemporaryDirectory() as NSString).appendingPathComponent("zyfixer-undo-\(getpid())-\(Int(Date().timeIntervalSince1970))")
     defer { try? fm.removeItem(atPath: staged) }
     var restoreFrom = backup
-    if let current = lexiconRowKeys(realLex), (try? fm.copyItem(atPath: backup, toPath: staged)) != nil {
+    var currentRows: Set<Data>?
+    switch lexiconRowKeys(realLex) {
+    case .missing:
+        currentRows = nil
+    case .rows(let rows):
+        currentRows = rows
+    case .failed(let why):
+        print("讀不出你現在的詞庫（\(why)），比對不出那一次之後拿掉了哪些詞，這次不還原。")
+        result("failed", "讀不出現在的詞庫，這次不還原。", backup: newest, writeTime: last.when); return
+    }
+    if let current = currentRows {
+        do { try fm.copyItem(atPath: backup, toPath: staged) } catch {
+            print("複製不出那一份備份（\(error.localizedDescription)），這次不還原。")
+            result("failed", "複製不出備份，這次不還原。", backup: newest, writeTime: last.when); return
+        }
         let stagedLex = staged + "/" + UserDictionaryStore.lexiconInBackup
         if !fm.fileExists(atPath: stagedLex) {
             restoreFrom = staged
@@ -51,8 +67,8 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
                 print("那一次加入之後從詞庫拿掉的詞，放回備份之後一樣拿掉：" + again.map { "「\($0)」" }.joined(separator: "、"))
             }
         } else {
-            try? fm.removeItem(atPath: staged)
-            print("⚠ 比對不出那一次之後從詞庫拿掉了哪些詞，照原樣整份放回。")
+            print("比對不出那一次之後從詞庫拿掉了哪些詞，這次不還原。")
+            result("failed", "比對不出那一次之後拿掉的詞，這次不還原。", backup: newest, writeTime: last.when); return
         }
     }
     if restoreFrom == staged {
@@ -68,7 +84,7 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
     let bkLex = restoreFrom + "/" + UserDictionaryStore.lexiconInBackup
     let bkLM = restoreFrom + "/" + UserDictionaryStore.modelInBackup
 
-    if diskIsCurrent, sha(realLex) == sha(bkLex), sha(realLM + "/dynamic.dat") == sha(bkLM + "/dynamic.dat") {
+    if sha(realLex) == sha(bkLex), sha(realLM + "/dynamic.dat") == sha(bkLM + "/dynamic.dat") {
         print("你現在的詞庫和學習資料跟那一份備份一模一樣，已經是撤回後的狀態了，所以不動（也不重開輸入法）。")
         if !dryRun { noteUndone(runDir: runDir, backups: [newest]) }
         result("done", "", backup: newest, writeTime: last.when)
@@ -97,10 +113,27 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
         return
     }
     defer { KeyHold.end() }
+    let safety: String
+    do { safety = try backUpBeforeUndo(home: home, lex: realLex, lm: realLM) } catch {
+        print("撤回前備份現在的詞庫和學習資料失敗（\(error.localizedDescription)），這次不還原。")
+        result("failed", "撤回前備份失敗，這次不還原。", backup: newest, writeTime: last.when); return
+    }
+    print("撤回前先把現在的詞庫和學習資料備份到 \(safety)。")
     let oldPids = AppleZhuyinDebugLog.appleZhuyinPIDs()
     print("放回備份（會重開蘋果注音一次，大約零點二秒沒有輸入法）⋯⋯")
     let restartBegan = Date()
-    restore(backup: restoreFrom, lex: realLex, lm: realLM)
+    var restoreError: String?
+    do { try restore(backup: restoreFrom, lex: realLex, lm: realLM) } catch {
+        restoreError = error.localizedDescription
+        let msg = "⚠ 放回備份時出錯（\(error.localizedDescription)），改把撤回前的那一份放回去⋯⋯"
+        print(msg)
+        writeQuietly(msg + "\n", to: STDERR_FILENO)
+        do { try restore(backup: safety, lex: realLex, lm: realLM) } catch {
+            let again = "⚠ 撤回前的那一份也放不回去（\(error.localizedDescription)）。"
+            print(again)
+            writeQuietly(again + "\n", to: STDERR_FILENO)
+        }
+    }
     if AppleZhuyinDebugLog.waitForAppleZhuyinReady(previousPIDs: oldPids) {
         print(restartedLine(since: restartBegan))
         AppleZhuyinDebugLog.checkZhuyinLayoutAfterRestart(beforeLayout: layoutBefore, beforeSource: sourceBefore)
@@ -108,6 +141,14 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
         let msg = "⚠ 蘋果注音沒有自己回來。請切換一次視窗或重新開啟 Zyfixer。"
         print(msg)
         writeQuietly(msg + "\n", to: STDERR_FILENO)
+    }
+    if let why = restoreError {
+        let back = sha(realLex) == sha(safety + "/" + absentLexiconEntry)
+            && sha(realLM + "/dynamic.dat") == sha(safety + "/" + absentModelEntry + "/dynamic.dat")
+        print(back ? "已經回到撤回前的狀態，詞庫和學習資料沒有變。" : "⚠ 現在的內容跟撤回前也不一樣，請看一下 \(safety)。")
+        result("failed", "放回備份時出錯（\(why)），" + (back ? "已經回到撤回前的狀態。" : "請看一下 \(safety)。"),
+               backup: newest, writeTime: last.when)
+        return
     }
 
     let ok = sha(realLex) == sha(bkLex) && sha(realLM + "/dynamic.dat") == sha(bkLM + "/dynamic.dat")

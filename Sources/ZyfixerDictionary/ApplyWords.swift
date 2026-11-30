@@ -234,10 +234,10 @@ func swapIn(_ p: Prepared, realLex: String, realLM: String) -> Bool {
     let restartBegan = Date()
     let oldPids = killZhuyin()
     var swapError: String?
-    removeLeftoverJournals(of: realLex)
-    if p.lexdbChanged { removeLeftoverJournals(of: realLM + "/lexdb.dat") }
     let stagingModel = p.staging + "/" + UserDictionaryStore.modelInCopy
     do {
+        try removeLeftoverJournals(of: realLex)
+        if p.lexdbChanged { try removeLeftoverJournals(of: realLM + "/lexdb.dat") }
         try replace(p.staging + "/" + UserDictionaryStore.lexiconInHome, into: realLex)
         if p.absentBefore.contains(absentModelEntry) {
             try installModelFolder(stagingModel, at: realLM)
@@ -253,7 +253,11 @@ func swapIn(_ p: Prepared, realLex: String, realLM: String) -> Bool {
         let failMsg = "覆蓋失敗（\(e)），把備份放回去…"
         print(failMsg)
         writeQuietly("⚠ \(failMsg)\n", to: STDERR_FILENO)
-        restore(backup: p.backup, lex: realLex, lm: realLM)
+        do { try restore(backup: p.backup, lex: realLex, lm: realLM) } catch {
+            let msg = "⚠ 放回備份時也出錯（\(error.localizedDescription)）。"
+            print(msg)
+            writeQuietly(msg + "\n", to: STDERR_FILENO)
+        }
         if AppleZhuyinDebugLog.waitForAppleZhuyinReady(previousPIDs: AppleZhuyinDebugLog.appleZhuyinPIDs()) {
             AppleZhuyinDebugLog.checkZhuyinLayoutAfterRestart(beforeLayout: layoutBefore, beforeSource: sourceBefore)
         } else {
