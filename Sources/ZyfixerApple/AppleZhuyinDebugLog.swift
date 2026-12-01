@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 import CoreGraphics
@@ -186,12 +187,40 @@ public enum AppleZhuyinDebugLog {
     }
 
     static let zhuyinBundleID = "com.apple.inputmethod.TCIM"
+    static let zhuyinContainerPath = "/System/Library/Input Methods/TCIM.app"
+    private static let zhuyinBundlePathLock = NSLock()
+    private static var foundZhuyinBundlePath: String?
+
+    // Found through Launch Services and the file system, never through Text Input Sources: this runs on background
+    // queues, sometimes while keys are held, and HIToolbox stops a process that asks for the input source list off the
+    // main queue once one of its text fields has been focused (islGetInputSourceListWithAdditions →
+    // dispatch_assert_queue; the supervisor crashed this way on 2026-12-01).
+    public static func zhuyinBundlePath() -> String? {
+        zhuyinBundlePathLock.lock()
+        defer { zhuyinBundlePathLock.unlock() }
+        if let found = foundZhuyinBundlePath { return found }
+        var places: [URL] = []
+        if let registered = NSWorkspace.shared.urlForApplication(withBundleIdentifier: zhuyinBundleID) { places.append(registered) }
+        places.append(URL(fileURLWithPath: zhuyinContainerPath))
+        for place in places {
+            if let path = zhuyinBundlePath(in: place) {
+                foundZhuyinBundlePath = path
+                return path
+            }
+        }
+        return nil
+    }
+
+    static func zhuyinBundlePath(in place: URL) -> String? {
+        if Bundle(url: place)?.bundleIdentifier == zhuyinBundleID { return place.path }
+        let plugIns = place.appendingPathComponent("Contents/PlugIns", isDirectory: true)
+        let items = (try? FileManager.default.contentsOfDirectory(at: plugIns, includingPropertiesForKeys: nil)) ?? []
+        return items.first { $0.pathExtension == "appex" && Bundle(url: $0)?.bundleIdentifier == zhuyinBundleID }?.path
+    }
 
     public static func askLaunchAgentToLaunchZhuyin() -> String? {
-        let filter = [kTISPropertyBundleID as String: zhuyinBundleID] as CFDictionary
-        _ = TISCreateInputSourceList(filter, true)?.takeRetainedValue()
-        guard let bundle = Bundle(identifier: zhuyinBundleID) else { return "找不到蘋果注音的程式包" }
-        let request: NSDictionary = ["kInputMethodExecutablePathKey": bundle.bundlePath,
+        guard let bundlePath = zhuyinBundlePath() else { return "找不到蘋果注音的程式包" }
+        let request: NSDictionary = ["kInputMethodExecutablePathKey": bundlePath,
                                      "kInputMethodBundleIdentifierKey": zhuyinBundleID,
                                      "kInputMethodIsNSExtensionKey": true]
         guard let data = try? PropertyListSerialization.data(fromPropertyList: request, format: .xml, options: 0),
