@@ -112,8 +112,9 @@ public enum FramingToast {
         window?.orderOut(nil)
     }
 
+    @discardableResult
     public static func show(_ text: String, seconds: Double = 1.2, progressBar: Bool = false,
-                            onDismiss: (() -> Void)? = nil) {
+                            onDismiss: (() -> Void)? = nil) -> Int {
         live = false
         fireDismissHandler()
         notifyOtherProcesses()
@@ -121,7 +122,7 @@ public enum FramingToast {
         generation += 1
         dismissHandler = onDismiss
         let mine = generation
-        guard let window else { return }
+        guard let window else { return mine }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             guard mine == generation else { return }
             NSAnimationContext.runAnimationGroup({ context in
@@ -135,6 +136,21 @@ public enum FramingToast {
                 }
             })
         }
+        return mine
+    }
+
+    public static func replaceText(_ text: String, ifStillShowing token: Int) {
+        guard token == generation, !live, let window, let label, window.isVisible, window.alphaValue > 0 else { return }
+        let old = window.frame
+        label.stringValue = text
+        label.sizeToFit()
+        let padX: CGFloat = 18
+        let pad: CGFloat = 9
+        let size = NSSize(width: ceil(label.frame.width) + padX * 2, height: ceil(label.frame.height) + pad * 2)
+        let frame = NSRect(x: round(old.midX - size.width / 2), y: old.minY, width: size.width, height: size.height)
+        clearProgress()
+        window.setFrame(frame, display: true)
+        label.frame = NSRect(x: padX, y: pad, width: size.width - padX * 2, height: size.height - pad * 2)
     }
 
     private static func notifyOtherProcesses() {

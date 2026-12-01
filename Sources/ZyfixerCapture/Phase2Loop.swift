@@ -248,6 +248,7 @@ final class Phase2Loop {
                 DispatchQueue.main.async { self.note("正在取消\(label)⋯", seconds: 3.0) }
             }
         )
+        postAddUndo?.onDisarmedByOtherInput = { [weak self] in self?.escCancelWentAway() }
         tapPermissionWatch = TapPermissionWatch { [weak self] lost in
             if lost {
                 self?.postAddUndo?.suspend()
@@ -651,6 +652,35 @@ final class Phase2Loop {
         while TrackingHandover.active && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
     }
 
+    private var escToast: (token: Int, plain: String)?
+
+    private func showEscToast(label: String) {
+        let text = "✓ 已加入\(label)　按 Esc 取消"
+        let plain = "✓ 已加入\(label)"
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard self.postAddUndo?.isArmed ?? false else {
+                self.say("［小字條］\(plain)")
+                FramingToast.show(plain, seconds: FramingToast.undoDisplaySeconds)
+                return
+            }
+            self.say("［小字條］\(text)")
+            let token = FramingToast.show(text, seconds: FramingToast.undoDisplaySeconds, progressBar: true) { [weak self] in
+                self?.postAddUndo?.disarm()
+            }
+            self.escToast = (token, plain)
+        }
+    }
+
+    private func escCancelWentAway() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let shown = self.escToast else { return }
+            self.escToast = nil
+            FramingToast.replaceText(shown.plain, ifStillShowing: shown.token)
+            self.say("［小字條］Esc 取消已失效，改成：\(shown.plain)")
+        }
+    }
+
     private func note(_ text: String, seconds: Double = 1.6, progressBar: Bool = false, onDismiss: (() -> Void)? = nil) {
         say("［小字條］\(text)")
         DispatchQueue.main.async {
@@ -794,10 +824,7 @@ final class Phase2Loop {
             WriteWrapUp.end()
             waitForCollectorHandover()
             if postAddUndo?.isArmed ?? false {
-                note("✓ 已加入\(label)　按 Esc 取消", seconds: FramingToast.undoDisplaySeconds,
-                     progressBar: true) { [weak self] in
-                    self?.postAddUndo?.disarm()
-                }
+                showEscToast(label: label)
             } else {
                 note("✓ 已加入\(label)", seconds: FramingToast.undoDisplaySeconds)
             }
@@ -921,6 +948,7 @@ final class PostAddUndo {
     private let tapQueue = DispatchQueue(label: "app.zyfixer.escUndoTap")
     private let isComposingOrPanelOpen: () -> Bool
     private let onCancel: (String) -> Void
+    var onDisarmedByOtherInput: (() -> Void)?
 
     init(isComposingOrPanelOpen: @escaping () -> Bool, onCancel: @escaping (String) -> Void) {
         self.isComposingOrPanelOpen = isComposingOrPanelOpen
@@ -979,12 +1007,14 @@ final class PostAddUndo {
     func suspend() {
         tapQueue.sync { suspended = true }
         lock.lock()
+        let wasArmed = armed
         armed = false
         label = ""
         watchingWrite = false
         actedDuringWrite = false
         lock.unlock()
         tapQueue.sync { removeTapIfIdle() }
+        if wasArmed { onDisarmedByOtherInput?() }
     }
 
     func resume() {
@@ -1104,6 +1134,7 @@ final class PostAddUndo {
         )
         if decision.swallowAndCancel { onCancel(currentLabel) }
         disarm()
+        if !decision.swallowAndCancel { onDisarmedByOtherInput?() }
         return decision.swallowAndCancel ? nil : pass
     }
 }
