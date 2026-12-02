@@ -176,7 +176,10 @@ final class MainWindowModel: ObservableObject {
 
         let pretendMissing = preview?.missingPermissions ?? []
         var missing = 0
-        accessibility = AXIsProcessTrusted() && !TapPermission.paused && !pretendMissing.contains("輔助使用")
+        // On 27.3 "Choose Apps" leaves AXIsProcessTrusted() true while no event tap can be created (measured 12/02),
+        // so a working tap is what counts as granted.
+        accessibility = AXIsProcessTrusted() && TapPermission.canInstallTaps() && !TapPermission.paused
+            && !pretendMissing.contains("輔助使用")
         if !accessibility { missing += 1 }
         switch pretendMissing.contains("注音詞庫資料夾") ? .missing : SystemPermissions.learningDataAccess() {
         case .granted: diskAccess = .granted
@@ -278,7 +281,9 @@ final class MainWindowModel: ObservableObject {
         let picked = url.resolvingSymlinksInPath().standardizedFileURL.path
         let accepted = [folder, probe].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path }
         guard accepted.contains(picked) else {
-            folderPickNotice = "請維持原本選好的資料夾，再按一次「允許」。"
+            folderPickNotice = which == .zhuyinData
+                ? "請維持原本停好的 Data 資料夾，再按一次「允許」。"
+                : "請維持原本停好的資料夾，再按一次「允許」。"
             return
         }
         guard SystemPermissions.canList(probe) else {

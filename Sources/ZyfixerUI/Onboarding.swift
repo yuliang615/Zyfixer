@@ -150,7 +150,7 @@ struct OnboardingView: View {
             .padding(.vertical, 14)
 
             if !model.accessibility {
-                Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override 選項（不要按藍色預設按鈕），再逐項按「好」確認。")
+                Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override 選項（不要按藍色的 Choose Apps），接著逐項按「好」並允許。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 36)
                     .padding(.bottom, 12)
@@ -162,7 +162,7 @@ struct OnboardingView: View {
                 number: 2,
                 title: "注音詞庫資料夾",
                 why: "備份與更新蘋果注音詞庫。",
-                how: "按右側按鈕後，直接點「允許」即可（系統已先幫你選好資料夾）。",
+                how: "按「選擇資料夾」後直接點「允許」即可，系統會先停在正確的 Data 資料夾。",
                 granted: model.diskAccess == .granted,
                 button: "選擇資料夾"
             ) {

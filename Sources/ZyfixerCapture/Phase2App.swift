@@ -151,7 +151,7 @@ enum Phase2App {
     private static func permissionMissing(prompt: Bool) -> Bool {
         let accessibility = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary)
         if case .missing = SystemPermissions.learningDataAccess() { return true }
-        return !accessibility
+        return !accessibility || !TapPermission.canInstallTaps()
     }
 
     private static func closeWindow(runDir: String) {
