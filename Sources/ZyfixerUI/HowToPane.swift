@@ -945,7 +945,7 @@ struct HowToPane: View {
     }
 
     private var notRunningMessage: String {
-        if model.missingPermissions > 0 { return "請先到「設定」開啟「輔助使用」與「完整磁碟取用權限」。" }
+        if model.missingPermissions > 0 { return "請先到「設定」開啟「輔助使用」與「注音詞庫資料夾」。" }
         return model.fromApp ? "Zyfixer 啟動中，稍候幾秒即可開始練習。" : "請先啟動 Zyfixer 再進行練習。"
     }
 }

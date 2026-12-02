@@ -24,10 +24,10 @@ enum CollectorSupervisor {
             writeQuietly("缺少輔助使用權限，請到「系統設定 → 隱私權與安全性 → 輔助使用」開啟「\(permissionHolder)」。\n", to: STDERR_FILENO)
             exit(2)
         }
-        switch fullDiskAccess() {
+        switch SystemPermissions.learningDataAccess() {
         case .granted: break
         case .missing:
-            writeQuietly("缺少完整磁碟取用權限，請到「系統設定 → 隱私權與安全性 → 完整磁碟取用權限」開啟「\(permissionHolder)」。\n", to: STDERR_FILENO)
+            writeQuietly("缺少注音詞庫資料夾的存取權，請在 Zyfixer 的設定按「選擇資料夾」，或到「系統設定 → 隱私權與安全性 → 完全取用磁碟」開啟「\(permissionHolder)」。\n", to: STDERR_FILENO)
             exit(2)
         }
         switch DebugSwitchHolder.take() {

@@ -150,7 +150,7 @@ enum Phase2App {
 
     private static func permissionMissing(prompt: Bool) -> Bool {
         let accessibility = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary)
-        if case .missing = CollectorSupervisor.fullDiskAccess() { return true }
+        if case .missing = SystemPermissions.learningDataAccess() { return true }
         return !accessibility
     }
 

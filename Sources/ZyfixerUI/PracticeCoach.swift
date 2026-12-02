@@ -228,7 +228,7 @@ enum PracticeCoach {
                     stage: stage,
                     tone: .warning,
                     title: "請先開啟系統權限",
-                    detail: "前往「設定」開啟「輔助使用」與「完整磁碟取用權限」後即可練習"
+                    detail: "前往「設定」開啟「輔助使用」與「注音詞庫資料夾」後即可練習"
                 )
             }
             return PracticeStateDiagnosis(

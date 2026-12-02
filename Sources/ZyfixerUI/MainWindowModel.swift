@@ -24,6 +24,8 @@ final class MainWindowModel: ObservableObject {
     @Published private(set) var commandPending = false
     @Published private(set) var accessibility = true
     @Published private(set) var diskAccess: DiskAccess = .granted
+    @Published private(set) var contactsReadable = false
+    @Published private(set) var folderPickNotice: String?
     @Published private(set) var capture: CaptureStatus?
     private var practiceWord: (word: String, reading: String, composing: String, time: Double)?
     private var practicePutAway: Double?
@@ -176,10 +178,11 @@ final class MainWindowModel: ObservableObject {
         var missing = 0
         accessibility = AXIsProcessTrusted() && !TapPermission.paused && !pretendMissing.contains("輔助使用")
         if !accessibility { missing += 1 }
-        switch pretendMissing.contains("完整磁碟取用權限") ? .missing : SystemPermissions.fullDiskAccess() {
+        switch pretendMissing.contains("注音詞庫資料夾") ? .missing : SystemPermissions.learningDataAccess() {
         case .granted: diskAccess = .granted
         case .missing: diskAccess = .missing; missing += 1
         }
+        contactsReadable = SystemPermissions.contactsReadable()
         missingPermissions = missing
         checkPermissionsWhileMissing(missing > 0)
         toastPosition = ToastPosition.read(runDir: runDir)
@@ -245,6 +248,43 @@ final class MainWindowModel: ObservableObject {
 
     private func askApp(_ request: String) {
         _ = IPCStore.writeText(request, to: path(Phase2Files.onboardingRequest))
+    }
+
+    enum PickedFolder { case zhuyinData, contacts }
+
+    /// One click in a folder panel that already shows the right folder. What the system then allows is checked by
+    /// opening the folder; when it still refuses, the notice points to Full Disk Access instead.
+    func pickFolder(_ which: PickedFolder) {
+        let folder = which == .zhuyinData ? SystemPermissions.imeContainerLibrary : SystemPermissions.addressBookFolder
+        guard FileManager.default.fileExists(atPath: folder) else {
+            folderPickNotice = which == .zhuyinData
+                ? "這台 Mac 還沒用過蘋果注音。請先切到注音打一個字，再回來按「選擇資料夾」。"
+                : "這台 Mac 沒有通訊錄資料，不需要開啟。"
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: folder)
+        panel.prompt = "允許"
+        panel.message = which == .zhuyinData
+            ? "請直接按「允許」，讓 Zyfixer 備份與更新蘋果注音詞庫。"
+            : "請直接按「允許」，讓 Zyfixer 認得通訊錄裡的人名。"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.resolvingSymlinksInPath().standardizedFileURL.path == URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path else {
+            folderPickNotice = "請維持原本選好的資料夾，再按一次「允許」。"
+            return
+        }
+        guard SystemPermissions.canList(folder) else {
+            folderPickNotice = "這台 Mac 不接受這個方式，請改到「系統設定」開啟「完全取用磁碟」。"
+            return
+        }
+        SystemPermissions.recordChosenFolder(folder)
+        folderPickNotice = nil
+        refresh()
     }
 
     func relaunchApp() {
@@ -408,7 +448,7 @@ final class MainWindowModel: ObservableObject {
     var missingPermissionNames: [String] {
         var names: [String] = []
         if !accessibility { names.append("輔助使用") }
-        if diskAccess == .missing { names.append("完整磁碟取用權限") }
+        if diskAccess == .missing { names.append("注音詞庫資料夾") }
         return names
     }
 

@@ -149,26 +149,39 @@ struct OnboardingView: View {
             }
             .padding(.vertical, 14)
 
+            if !model.accessibility {
+                Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override 選項（不要按藍色預設按鈕），再逐項按「好」確認。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 36)
+                    .padding(.bottom, 12)
+            }
+
             Divider()
 
             permissionRow(
                 number: 2,
-                title: "完整磁碟取用權限",
-                why: "備份與更新注音詞庫。",
-                how: "打開系統設定並開啟 Zyfixer（清單裡沒有就按「＋」加入）；若只開到總頁，請自行點進「完全取用磁碟」。",
-                granted: model.diskAccess == .granted
+                title: "注音詞庫資料夾",
+                why: "備份與更新蘋果注音詞庫。",
+                how: "按右側按鈕後，直接點「允許」即可（系統已先幫你選好資料夾）。",
+                granted: model.diskAccess == .granted,
+                button: "選擇資料夾"
             ) {
-                openedDiskSettings = true
-                openSettings("Privacy_AllFiles")
+                model.pickFolder(.zhuyinData)
             }
             .padding(.vertical, 14)
 
-            if model.missingPermissions > 0 {
+            if model.diskAccess != .granted, let notice = model.folderPickNotice {
                 HStack(alignment: .center, spacing: 10) {
-                    Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override／Bypass 選項（不要按藍色預設按鈕），再逐項按「好」確認。")
+                    Text(notice)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    if openedDiskSettings && model.diskAccess != .granted {
+                    Button("打開系統設定") {
+                        openedDiskSettings = true
+                        openSettings("Privacy_AllFiles")
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize()
+                    if openedDiskSettings {
                         Button("重新啟動 Zyfixer") { model.relaunchApp() }
                             .buttonStyle(SecondaryButtonStyle())
                             .fixedSize()
@@ -198,7 +211,7 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private func permissionRow(number: Int, title: String, why: String, how: String, granted: Bool,
-                               open: @escaping () -> Void) -> some View {
+                               button: String = "打開系統設定", open: @escaping () -> Void) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Text("\(number)").font(.title3.weight(.bold)).monospacedDigit()
                 .foregroundStyle(granted ? GreenButtonStyle.green : Color.accentColor).frame(width: 24, alignment: .center)
@@ -214,7 +227,7 @@ struct OnboardingView: View {
                 Label("已開啟", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(GreenButtonStyle.green)
             } else {
-                Button("打開系統設定", action: open)
+                Button(button, action: open)
                     .buttonStyle(SecondaryButtonStyle())
                     .fixedSize()
             }

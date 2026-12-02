@@ -174,8 +174,16 @@ struct SettingsPane: View {
                 permissionRow(title: "輔助使用", why: "用於偵測框詞操作。",
                               granted: model.accessibility, pane: "Privacy_Accessibility")
                 rowDivider
-                permissionRow(title: "完整磁碟取用權限", why: "備份與更新注音詞庫。",
-                              granted: model.diskAccess == .granted, pane: "Privacy_AllFiles")
+                folderRow(title: "注音詞庫資料夾", why: "備份與更新蘋果注音詞庫。",
+                          granted: model.diskAccess == .granted) { model.pickFolder(.zhuyinData) }
+                if model.diskAccess != .granted, let notice = model.folderPickNotice {
+                    row(notice) {
+                        actionButton("打開系統設定", systemImage: "gearshape") { openSettings("Privacy_AllFiles") }
+                    }
+                }
+                rowDivider
+                folderRow(title: "通訊錄人名候選（選用）", why: "讓注音引擎認得通訊錄裡的人名，未開啟不影響一般記詞。",
+                          granted: model.contactsReadable) { model.pickFolder(.contacts) }
             }
         }
         .padding(.bottom, expanded ? 6 : 16)
@@ -273,6 +281,16 @@ struct SettingsPane: View {
         formatter.allowedUnits = [.useKB, .useMB]
         formatter.countStyle = .file
         return "\(model.diagnosticLogCount) 份（\(formatter.string(fromByteCount: model.diagnosticLogBytes))）"
+    }
+
+    private func folderRow(title: String, why: String, granted: Bool, pick: @escaping () -> Void) -> some View {
+        row(title, detail: why, badge: {
+            statusLabel(granted: granted)
+        }, control: {
+            if !granted {
+                actionButton("選擇資料夾", systemImage: "folder") { pick() }
+            }
+        })
     }
 
     private func permissionRow(title: String, why: String, granted: Bool, pane: String) -> some View {

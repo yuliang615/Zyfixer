@@ -89,6 +89,9 @@ enum AddressBookFile {
     ]
 
     private static func readPeople() -> (people: [Person], problem: String?) {
+        // Contacts are optional: without Full Disk Access or the AddressBook folder picked in Settings, the folder
+        // is never opened (no system question) and the engine simply has no contact names.
+        guard SystemPermissions.contactsReadable() else { return ([], nil) }
         let base = (ZhuyinEngineBridge.realHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/AddressBook")
         let files: [String]
         switch databases(in: base) {
@@ -233,7 +236,7 @@ enum AddressBookFile {
     private static func describe(_ error: Error) -> String {
         let code = posixCode(error)
         if code == EPERM || code == EACCES || (error as NSError).code == NSFileReadNoPermissionError {
-            return "系統不讓讀，多半是沒有完整磁碟取用權限"
+            return "系統不讓讀"
         }
         if let code { return String(cString: strerror(code)) }
         return (error as NSError).localizedDescription

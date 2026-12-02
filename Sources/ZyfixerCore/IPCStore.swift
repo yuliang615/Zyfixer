@@ -177,6 +177,54 @@ public enum SystemPermissions {
         if fd >= 0 { close(fd); return .granted }
         return (errno == EPERM || errno == EACCES) ? .missing : .granted
     }
+
+    /// Library folder inside the Apple Zhuyin container. Granting this folder (not LanguageModeling itself) keeps
+    /// working when Apple recreates LanguageModeling, and it already exists before the first Zhuyin keystroke.
+    public static var imeContainerLibrary: String {
+        (realHomeDirectoryPath() as NSString).appendingPathComponent("Library/Containers/com.apple.inputmethod.TCIM/Data/Library")
+    }
+
+    public static var addressBookFolder: String {
+        (realHomeDirectoryPath() as NSString).appendingPathComponent("Library/Application Support/AddressBook")
+    }
+
+    static var chosenFoldersPath: String {
+        (realHomeDirectoryPath() as NSString).appendingPathComponent("Library/Application Support/Zyfixer/chosen-folders.txt")
+    }
+
+    /// Folders the person picked in a folder panel. A folder is only ever opened after it was picked here, so a
+    /// Mac that would ask "access data from other apps" never sees that question from a status check.
+    public static func chosenFolders() -> Set<String> {
+        guard let text = try? String(contentsOfFile: chosenFoldersPath, encoding: .utf8) else { return [] }
+        return Set(text.split(separator: "\n").map(String.init))
+    }
+
+    public static func recordChosenFolder(_ path: String) {
+        var folders = chosenFolders()
+        folders.insert(path)
+        try? FileManager.default.createDirectory(atPath: (chosenFoldersPath as NSString).deletingLastPathComponent,
+                                                 withIntermediateDirectories: true)
+        try? folders.sorted().joined(separator: "\n").write(toFile: chosenFoldersPath, atomically: true, encoding: .utf8)
+    }
+
+    public static func canList(_ folder: String) -> Bool {
+        guard let dir = opendir(folder) else { return false }
+        closedir(dir)
+        return true
+    }
+
+    /// What Zyfixer needs to back up and update the Zhuyin learning data: either Full Disk Access, or the container's
+    /// Library folder picked once in a folder panel. Measured by actually opening the folder, never by version.
+    public static func learningDataAccess() -> FullDiskAccessState {
+        if fullDiskAccess() == .granted { return .granted }
+        guard chosenFolders().contains(imeContainerLibrary) else { return .missing }
+        return canList(imeContainerLibrary) ? .granted : .missing
+    }
+
+    public static func contactsReadable() -> Bool {
+        if fullDiskAccess() == .granted { return true }
+        return chosenFolders().contains(addressBookFolder) && canList(addressBookFolder)
+    }
 }
 
 public func realHomeDirectoryPath() -> String {

@@ -175,9 +175,8 @@ public final class ZhuyinEngineBridge {
             }
             return nil
         case .unreadable(let errCode) where errCode == EPERM || errCode == EACCES:
-            return "系統不讓 Zyfixer 讀取蘋果注音容器裡的學習資料（「想取用其他 App 的資料」那一問可能按了「不允許」）。"
-                + "請到「系統設定 → 隱私權與安全性 → 完整磁碟取用權限」把「Zyfixer」打開，並重新開啟 Zyfixer。"
-                + "打開之後就不會再問，每次開機也不會"
+            return "系統不讓 Zyfixer 讀取蘋果注音的學習資料。"
+                + "請到 Zyfixer 的「設定」在「注音詞庫資料夾」按「選擇資料夾」，直接點「允許」"
         default:
             return "讀不到輸入法容器裡那份學習資料（\(learningDataSource)）"
         }
