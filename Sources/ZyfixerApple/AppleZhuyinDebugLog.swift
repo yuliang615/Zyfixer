@@ -97,7 +97,9 @@ public enum AppleZhuyinDebugLog {
     static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true, waitUntilReady: Bool = true) {
         lastRestartNotes = []
         lastRestartCouldNotTell = nil
-        if !skipComposingWait {
+        // Outside Zhuyin nobody can be composing, and asking the focused field (often System Settings right after a
+        // permission) can take its full 0.6 s timeout.
+        if !skipComposingWait && waitUntilReady {
             switch waitUntilNoOneComposing() {
             case .clear: break
             case .cannotTell(let app):
