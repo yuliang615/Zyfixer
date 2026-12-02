@@ -5,8 +5,38 @@ final class Launcher: NSObject, NSApplicationDelegate {
     var sources: [DispatchSourceSignal] = []
     var childReady = false
     static let reopenedFlag = "--reopened-by-zyfixer"
+    private var runningAppsWatch: NSKeyValueObservation?
+    private var yieldedTo: Set<pid_t> = []
+
+    /// Launched by a person (Finder, or "Open Anyway" in System Settings), this process is the one macOS lets come
+    /// forward, but the window belongs to a child process two levels down. Hand the activation down to every process
+    /// of this app that appears in the next few seconds, so its window can come to the front. A start at login
+    /// (ZYFIXER_START_QUIET) takes nothing.
+    private func handActivationToOwnProcesses() {
+        guard (ProcessInfo.processInfo.environment["ZYFIXER_START_QUIET"] ?? "").isEmpty else { return }
+        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        guard #available(macOS 14.0, *) else { return }
+        let me = getpid()
+        let bundlePath = Bundle.main.bundleURL.resolvingSymlinksInPath().path + "/"
+        runningAppsWatch = NSWorkspace.shared.observe(\.runningApplications, options: [.initial, .new]) { [weak self] workspace, _ in
+            let apps = workspace.runningApplications
+            DispatchQueue.main.async {
+                guard let self, self.runningAppsWatch != nil else { return }
+                for app in apps where app.processIdentifier != me && !self.yieldedTo.contains(app.processIdentifier)
+                    && (app.executableURL?.resolvingSymlinksInPath().path.hasPrefix(bundlePath) ?? false) {
+                    self.yieldedTo.insert(app.processIdentifier)
+                    NSApp.yieldActivation(to: app)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            self?.runningAppsWatch?.invalidate()
+            self?.runningAppsWatch = nil
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        handActivationToOwnProcesses()
         let fm = FileManager.default
         let appFolder = Bundle.main.bundleURL.deletingLastPathComponent().path
         let developmentProgram = (appFolder as NSString).appendingPathComponent(".build/release/ZyfixerCapture")

@@ -11,6 +11,7 @@ struct HowToPane: View {
     var embeddedInOnboarding: Bool = false
     var onReturnHome: () -> Void = {}
     var onOpenSettings: (() -> Void)? = nil
+    var onFinish: (() -> Void)? = nil
 
     private static let totalSteps = 5
     private var lesson: PracticeLesson { practice.lesson }
@@ -52,13 +53,15 @@ struct HowToPane: View {
         practice: PracticeProgress,
         embeddedInOnboarding: Bool = false,
         onReturnHome: @escaping () -> Void = {},
-        onOpenSettings: (() -> Void)? = nil
+        onOpenSettings: (() -> Void)? = nil,
+        onFinish: (() -> Void)? = nil
     ) {
         self.model = model
         self.practice = practice
         self.embeddedInOnboarding = embeddedInOnboarding
         self.onReturnHome = onReturnHome
         self.onOpenSettings = onOpenSettings
+        self.onFinish = onFinish
         _hasStarted = State(initialValue: embeddedInOnboarding)
         _completedAllStages = State(initialValue: embeddedInOnboarding && practice.showsSummary)
     }
@@ -767,7 +770,9 @@ struct HowToPane: View {
                 VStack(spacing: 8) {
                     Text("練習完成")
                         .font(.system(size: 28, weight: .bold, design: .rounded))
-                    Text("你已成功把「\(lesson.wrong)」轉為「\(practice.practiced?.word ?? lesson.target)」。實際打字時照同樣步驟操作，Zyfixer 就會自動記住新詞（練習不會寫入詞庫）。")
+                    Text(embeddedInOnboarding
+                         ? "你已成功把「\(lesson.wrong)」轉為「\(practice.practiced?.word ?? lesson.target)」。Zyfixer 會常駐在選單列，之後打字照同樣步驟操作就會自動記住新詞。"
+                         : "你已成功把「\(lesson.wrong)」轉為「\(practice.practiced?.word ?? lesson.target)」。實際打字時照同樣步驟操作，Zyfixer 就會自動記住新詞（練習不會寫入詞庫）。")
                         .font(.system(size: 14.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -787,9 +792,15 @@ struct HowToPane: View {
                     }
 
                     if embeddedInOnboarding {
-                        Button("再練習一次", action: restartPractice)
+                        Button("重新練習", action: restartPractice)
                             .buttonStyle(SecondaryButtonStyle())
                             .fixedSize()
+                        Button("結束教學") {
+                            leaveField()
+                            onFinish?()
+                        }
+                        .buttonStyle(GreenButtonStyle())
+                        .fixedSize()
                     } else {
                         Button("再練習一次", action: restartPractice)
                             .buttonStyle(GreenButtonStyle())

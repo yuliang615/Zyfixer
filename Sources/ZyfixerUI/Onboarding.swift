@@ -9,8 +9,15 @@ struct OnboardingView: View {
     @State private var step: Int
     @StateObject private var practice: PracticeProgress
     @State private var openedDiskSettings = false
-    static let titles = ["開啟權限", "練習一次", "開始使用"]
+    @State private var showsOverrideHelp = false
+    static let titles = ["開啟權限", "練習一次"]
     private static var last: Int { titles.count - 1 }
+    /// macOS 27.3 asks with a three-button "override system protections" dialog when Accessibility is turned on;
+    /// earlier versions only need the switch and a password, so they get no extra help.
+    static var asksToOverrideProtections: Bool {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3)
+    }
 
     init(model: MainWindowModel) {
         self.model = model
@@ -27,27 +34,26 @@ struct OnboardingView: View {
             Divider()
             Group {
                 if step == 1 {
-                    HowToPane(model: model, practice: practice, embeddedInOnboarding: true)
+                    // No skip, back or next here: the practice ends with its own two buttons.
+                    HowToPane(model: model, practice: practice, embeddedInOnboarding: true,
+                              onFinish: { model.finishOnboarding() })
                         .padding(.horizontal, 24)
                         .padding(.vertical, 12)
                 } else {
                     GeometryReader { area in
                         ScrollView {
-                            Group {
-                                switch step {
-                                case 0: permissions
-                                default: finish
-                                }
-                            }
-                            .frame(maxWidth: 660, alignment: .leading)
-                            .padding(.horizontal, 24).padding(.vertical, 16)
-                            .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .center)
+                            permissions
+                                .frame(maxWidth: 660, alignment: .leading)
+                                .padding(.horizontal, 24).padding(.vertical, 16)
+                                .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .center)
                         }
                     }
                 }
             }
-            Divider()
-            footer.padding(.horizontal, 24).padding(.vertical, 14)
+            if step == 0 {
+                Divider()
+                footer.padding(.horizontal, 24).padding(.vertical, 14)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
@@ -94,25 +100,14 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            if step > 0 && step < Self.last {
-                Button("略過引導") { model.finishOnboarding() }
-                    .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)
-            }
             Spacer()
-            if step == 0 && model.missingPermissions > 0 {
+            if model.missingPermissions > 0 {
                 Text("請先開啟上方權限").font(.callout).foregroundStyle(.secondary)
             }
-            if step > 0 {
-                Button("上一步") { step -= 1 }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .fixedSize()
-            }
-            Button(step == Self.last ? "開始使用" : "下一步") {
-                if step == Self.last { model.finishOnboarding() } else { step += 1 }
-            }
-            .buttonStyle(GreenButtonStyle())
-            .fixedSize()
-            .disabled(step == 0 && model.missingPermissions > 0)
+            Button("下一步") { step = 1 }
+                .buttonStyle(GreenButtonStyle())
+                .fixedSize()
+                .disabled(!ready)
         }
     }
 
@@ -141,7 +136,7 @@ struct OnboardingView: View {
                 number: 1,
                 title: "輔助使用",
                 why: "用於偵測框詞操作。",
-                how: "打開系統設定並開啟 Zyfixer；清單裡沒有就按「＋」加入。",
+                how: "打開系統設定並開啟 Zyfixer，清單裡沒有就按「＋」加入。",
                 granted: model.accessibility
             ) {
                 _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
@@ -154,13 +149,16 @@ struct OnboardingView: View {
                     .font(.callout).foregroundStyle(ZyfixerColor.danger).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 36)
                     .padding(.bottom, 12)
-            } else if !model.accessibility {
-                Text("若系統跳出三個按鈕的確認視窗，請按左邊灰色的「Override System Protections」（不要按藍色的「Choose Apps」），"
-                     + "接著逐項按「OK」，最後按底部的「Allow System & App Protection Override」。"
-                     + "若已誤按「Choose Apps」，先在清單點選 Zyfixer 按「−」移除，再按「＋」重新加入。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 36)
-                    .padding(.bottom, 12)
+            } else if !model.accessibility && Self.asksToOverrideProtections {
+                Button { showsOverrideHelp.toggle() } label: {
+                    Label("跳出確認視窗怎麼選？", systemImage: "info.circle")
+                }
+                .buttonStyle(.plain)
+                .font(.callout)
+                .foregroundStyle(Color.accentColor)
+                .popover(isPresented: $showsOverrideHelp, arrowEdge: .bottom) { overrideHelp }
+                .padding(.leading, 36)
+                .padding(.bottom, 12)
             }
 
             Divider()
@@ -182,16 +180,19 @@ struct OnboardingView: View {
                     Text(notice)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("打開系統設定") {
-                        openedDiskSettings = true
-                        openSettings("Privacy_AllFiles")
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .fixedSize()
-                    if openedDiskSettings {
-                        Button("重新啟動 Zyfixer") { model.relaunchApp() }
-                            .buttonStyle(SecondaryButtonStyle())
-                            .fixedSize()
+                    // Only when the right folder was chosen and the system still refused it.
+                    if model.folderPickRefused {
+                        Button("打開系統設定") {
+                            openedDiskSettings = true
+                            openSettings("Privacy_AllFiles")
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .fixedSize()
+                        if openedDiskSettings {
+                            Button("重新啟動 Zyfixer") { model.relaunchApp() }
+                                .buttonStyle(SecondaryButtonStyle())
+                                .fixedSize()
+                        }
                     }
                 }
                 .padding(.leading, 36)
@@ -210,9 +211,26 @@ struct OnboardingView: View {
         }
     }
 
-    static let chosenAppsFix = "目前選到的是藍色的「Choose Apps」，Zyfixer 還偵測不到按鍵。請在清單點選 Zyfixer 按「−」移除，"
-        + "再按「＋」選回 Zyfixer，這次改按灰色的「Override System Protections」，逐項按「OK」，"
-        + "最後按底部的「Allow System & App Protection Override」。"
+    static let chosenAppsFix = "目前只授權了部分 App，Zyfixer 偵測不到按鍵。請在清單點選 Zyfixer 按「−」移除，"
+        + "再按「＋」重新加入，這次改按左邊的灰色按鈕。"
+
+    private var overrideHelp: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("跳出三個按鈕的確認視窗時").font(.body.weight(.semibold))
+            ForEach(Array([
+                "按左邊的灰色按鈕，不要按右邊藍色的。",
+                "接著把每一項右邊的紅色按鈕都按一次，再按最下面的按鈕，輸入密碼。",
+                "已經按到藍色的話：在清單點選 Zyfixer 按「−」移除，再按「＋」重新加入。",
+            ].enumerated()), id: \.offset) { i, line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(i + 1)").font(.callout.weight(.bold)).monospacedDigit().foregroundStyle(Color.accentColor)
+                    Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 340, alignment: .leading)
+    }
 
     static var appBundle: URL? {
         guard let path = ProcessInfo.processInfo.environment["ZYFIXER_APP_BUNDLE"], !path.isEmpty,
@@ -243,16 +261,6 @@ struct OnboardingView: View {
                     .fixedSize()
             }
         }
-    }
-
-    private var finish: some View {
-        VStack(spacing: 14) {
-            BrandTile(size: 64)
-            Text("設定完成").font(.title.weight(.semibold))
-            Text("Zyfixer 會常駐在選單列，需要時可從選單列開啟紀錄或設定。")
-                .font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
     }
 }
 

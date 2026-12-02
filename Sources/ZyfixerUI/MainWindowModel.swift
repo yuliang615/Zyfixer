@@ -28,6 +28,9 @@ final class MainWindowModel: ObservableObject {
     /// Accessibility granted through 27.3's "Choose Apps": trusted, yet no event tap can be created.
     @Published private(set) var accessibilityLimitedToChosenApps = false
     @Published private(set) var folderPickNotice: String?
+    /// The right folder was chosen but the system still would not let Zyfixer read it: only then is there anything to
+    /// do in System Settings.
+    @Published private(set) var folderPickRefused = false
     @Published private(set) var capture: CaptureStatus?
     private var practiceWord: (word: String, reading: String, composing: String, time: Double)?
     private var practicePutAway: Double?
@@ -219,6 +222,7 @@ final class MainWindowModel: ObservableObject {
         layoutStatus = ZhuyinLayoutDetector.currentStatus()
         showsOnboarding = preview?.onboardingStep != nil
             || (fromApp && !fm.fileExists(atPath: path(Phase2Files.onboardingDone)))
+        if fromApp, showsOnboarding, preview == nil { turnOnLaunchAtLoginOnce(launchDir) }
         if running { sawRunning = true }
         if fromApp, !running, !sawRunning, missing == 0, preview?.onboardingStep == nil {
             if !askedToStart { askedToStart = true; askApp("start") }
@@ -282,33 +286,40 @@ final class MainWindowModel: ObservableObject {
                 : "這台 Mac 沒有通訊錄資料，不需要開啟。"
             return
         }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        panel.directoryURL = URL(fileURLWithPath: folder)
-        panel.prompt = "允許"
-        panel.message = which == .zhuyinData
+        let accepted = [folder, probe].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path }
+        var message = which == .zhuyinData
             ? "請直接按「允許」，讓 Zyfixer 備份與更新蘋果注音詞庫。"
             : "請直接按「允許」，讓 Zyfixer 認得通訊錄裡的人名。"
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let picked = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let accepted = [folder, probe].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path }
-        guard accepted.contains(picked) else {
-            folderPickNotice = which == .zhuyinData
-                ? "請維持原本停好的 Data 資料夾，再按一次「允許」。"
-                : "請維持原本停好的資料夾，再按一次「允許」。"
-            return
-        }
-        guard SystemPermissions.canList(probe) else {
-            folderPickNotice = "這台 Mac 不接受這個方式，請改到「系統設定」開啟「完全取用磁碟」。"
-            return
-        }
-        SystemPermissions.recordChosenFolder(picked == accepted[1] ? probe : folder)
         folderPickNotice = nil
-        refresh()
+        folderPickRefused = false
+        NSApp.activate(ignoringOtherApps: true)
+        // A wrong folder just opens the panel again at the right one; Cancel leaves.
+        while true {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.showsHiddenFiles = true
+            panel.directoryURL = URL(fileURLWithPath: folder)
+            panel.prompt = "允許"
+            panel.message = message
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            let picked = url.resolvingSymlinksInPath().standardizedFileURL.path
+            guard accepted.contains(picked) else {
+                message = which == .zhuyinData
+                    ? "剛剛選到別的資料夾了。請保持原本停好的 Data 資料夾，直接按「允許」。"
+                    : "剛剛選到別的資料夾了。請保持原本停好的資料夾，直接按「允許」。"
+                continue
+            }
+            guard SystemPermissions.canList(probe) else {
+                folderPickNotice = "這台 Mac 不接受這個方式，請改到「系統設定」開啟「完全取用磁碟」。"
+                folderPickRefused = true
+                return
+            }
+            SystemPermissions.recordChosenFolder(picked == accepted[1] ? probe : folder)
+            refresh()
+            return
+        }
     }
 
     func relaunchApp() {
@@ -335,6 +346,21 @@ final class MainWindowModel: ObservableObject {
         retryUntilWritten("小字條位置的設定", { position.write(runDir: dir) })
         toastPosition = position
         return true
+    }
+
+    private static let launchAtLoginDefaultedFile = "開機自動啟動預設過.txt"
+
+    /// Start at login is on by default: turned on once, the first time the guide shows for a copy that is installed
+    /// (not run from the disk image or a translocated copy). Turning it off later is never undone.
+    private func turnOnLaunchAtLoginOnce(_ launchDir: String) {
+        let mark = path(Self.launchAtLoginDefaultedFile)
+        guard !FileManager.default.fileExists(atPath: mark), let bundle = resolvedAppBundlePath,
+              !bundle.hasPrefix("/Volumes/"), !LoginItemStore.isTranslocated(bundle) else { return }
+        if !launchAtLogin {
+            guard case .success = LoginItemStore.setEnabled(true, appBundlePath: bundle, in: launchDir) else { return }
+            launchAtLogin = !LoginItemStore.turnedOffInSystemSettings(in: launchDir)
+        }
+        _ = IPCStore.writeText("\(Date().timeIntervalSince1970)\n", to: mark)
     }
 
     @discardableResult
