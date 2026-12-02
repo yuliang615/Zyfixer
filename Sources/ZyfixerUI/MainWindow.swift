@@ -96,6 +96,9 @@ public enum MainWindowApp {
     private static func activateAppAndWindow(_ window: NSWindow?) {
         if #available(macOS 14.0, *) {
             NSApp.activate()
+            // The cooperative request above is refused after "Open Anyway" (the launch it would ride on is long
+            // past); ask the old way too, which a person-started app may still be granted.
+            if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
