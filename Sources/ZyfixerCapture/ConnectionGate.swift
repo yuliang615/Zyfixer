@@ -17,6 +17,9 @@ struct ConnectionGate: Equatable {
         var id: Int
         var activate = false
         var overriding = false
+        /// Deactivate Server came after Activate Server. It carries no pid and a previous program's can arrive late,
+        /// so the round is kept: a later Activate or Overriding still belongs to it.
+        var deactivated = false
     }
 
     private(set) var hasObservedLogSignals = false
@@ -55,7 +58,7 @@ struct ConnectionGate: Equatable {
     var wakeToken: Int? { focusWait?.token ?? pushToken }
     var pushToken: Int? {
         guard isClosed else { return nil }
-        if let r = round { return !r.activate && !r.overriding ? r.id : nil }
+        if let r = round { return !r.activate && !r.deactivated && !r.overriding ? r.id : nil }
         if awaitingAfterRestart && !restarting && focusWait == nil && restartEndedToken != 0 { return restartEndedToken }
         return nil
     }
@@ -109,9 +112,16 @@ struct ConnectionGate: Equatable {
     mutating func focus(_ pid: pid_t) -> Outcome {
         if lastFocused != pid { focusGeneration += 1 }
         lastFocused = pid
+        var dropped = false
+        if let r = round, r.deactivated, r.pid != pid {
+            if let old = r.pid { pendingConnectionPIDs.remove(old) }
+            round = nil
+            dropped = true
+        }
+        let reopened: Outcome = dropped && !isClosed ? .open(why: "焦點換走，先前停用了蘋果注音的那一輪不再等") : .none
         guard hasObservedLogSignals, restartSeen, !restarting, round == nil,
-              !connectedPIDs.contains(pid), !skippedPIDs.contains(pid) else { return .none }
-        if focusWait?.pid == pid { return .none }
+              !connectedPIDs.contains(pid), !skippedPIDs.contains(pid) else { return reopened }
+        if focusWait?.pid == pid { return reopened }
         counter += 1
         focusWait = (pid, counter)
         return .none
@@ -124,6 +134,9 @@ struct ConnectionGate: Equatable {
                 if !connectedPIDs.contains(pid) { preconnectedPIDs.insert(pid) }
                 return .none
             }
+            if let old = round, old.deactivated, old.pid != pid, let oldPID = old.pid {
+                pendingConnectionPIDs.remove(oldPID)
+            }
             if let pid { pendingConnectionPIDs.insert(pid) }
             counter += 1
             deadlineEpoch += 1
@@ -131,15 +144,25 @@ struct ConnectionGate: Equatable {
             focusWait = nil
             return .none
         case .activateServer:
-            round?.activate = true
+            guard var r = round else { return .none }
+            r.activate = true
+            if r.deactivated {
+                // Activated again: watch this activation for a half connection under a fresh token.
+                r.deactivated = false
+                counter += 1
+                r.id = counter
+            }
+            round = r
             return .none
         case .deactivateServer:
-            // The program switched away from Zhuyin before the connection finished (e.g. Caps Lock to ABC right after
-            // focusing it): a normal exit, not a half connection. Its pid stays unconnected for the next time.
-            guard let r = round, !r.overriding else { return .none }
-            if let pid = r.pid { pendingConnectionPIDs.remove(pid) }
-            round = nil
-            return isClosed ? .none : .open(why: "程式還沒接好就停用了蘋果注音（Deactivate Server），不是只接上一半")
+            // Zhuyin was switched off before the connection finished (e.g. Caps Lock to ABC in a program that had not
+            // connected yet): not a half connection, so stop waiting for Overriding — but keep the round, because this
+            // line has no pid and may be another program's arriving late.
+            guard var r = round, r.activate, !r.overriding else { return .none }
+            r.activate = false
+            r.deactivated = true
+            round = r
+            return .none
         case .overridingKeyboard:
             if restarting { connectedDuringRestart = true }
             let first = !hasObservedLogSignals
@@ -190,6 +213,7 @@ struct ConnectionGate: Equatable {
     mutating func deadlinePassed() -> Outcome {
         guard isClosed, !restarting else { return .none }
         awaitingAfterRestart = false
+        if let r = round, r.deactivated, let old = r.pid { pendingConnectionPIDs.remove(old) }
         round = nil
         healing = false
         focusWait = nil
