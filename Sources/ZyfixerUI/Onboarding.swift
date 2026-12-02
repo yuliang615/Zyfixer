@@ -155,8 +155,9 @@ struct OnboardingView: View {
                     .padding(.leading, 36)
                     .padding(.bottom, 12)
             } else if !model.accessibility {
-                Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override 選項（不要按藍色的 Choose Apps），接著逐項按「好」並允許。"
-                     + "已經按到 Choose Apps 的話，先在清單點選 Zyfixer 按「−」移除，再按「＋」重新加入。")
+                Text("若系統跳出三個按鈕的確認視窗，請按左邊灰色的「Override System Protections」（不要按藍色的「Choose Apps」），"
+                     + "接著逐項按「OK」，最後按底部的「Allow System & App Protection Override」。"
+                     + "若已誤按「Choose Apps」，先在清單點選 Zyfixer 按「−」移除，再按「＋」重新加入。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 36)
                     .padding(.bottom, 12)
@@ -209,8 +210,9 @@ struct OnboardingView: View {
         }
     }
 
-    static let chosenAppsFix = "剛才選到了藍色的 Choose Apps，Zyfixer 還偵測不到按鍵。請在清單點選 Zyfixer 按「−」移除，"
-        + "再按「＋」點 Zyfixer，這次選灰色的 Override System Protections，逐項按「好」並允許。"
+    static let chosenAppsFix = "目前選到的是藍色的「Choose Apps」，Zyfixer 還偵測不到按鍵。請在清單點選 Zyfixer 按「−」移除，"
+        + "再按「＋」選回 Zyfixer，這次改按灰色的「Override System Protections」，逐項按「OK」，"
+        + "最後按底部的「Allow System & App Protection Override」。"
 
     static var appBundle: URL? {
         guard let path = ProcessInfo.processInfo.environment["ZYFIXER_APP_BUNDLE"], !path.isEmpty,

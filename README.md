@@ -24,7 +24,8 @@ https://github.com/user-attachments/assets/dd14c7a1-5edc-4952-9ad9-424cacc40601
 
 > 如果你用的是 **macOS 27.3 以上**，開啟「輔助使用」時會和舊版不同：
 > - 清單已不支援拖曳，直接按左下角「＋」加入 Zyfixer（清單裡通常會出現「最近要求過」可直接點選）。
-> - 跳出三個按鈕的確認視窗時，**不要按藍色的預設按鈕**（`Choose Apps`），改選灰色的 **Override System Protections**，接著往下捲把裡面的「好（OK）」逐項按完、按下允許並輸入密碼。
+> - 跳出三個按鈕的確認視窗時，**不要按藍色的預設按鈕**（`Choose Apps`），改選灰色的 **Override System Protections**，接著往下捲把裡面的「OK」逐項按完，最後按底部的「Allow System & App Protection Override」並輸入密碼。
+> - 若已誤按「Choose Apps」，先在清單點選 Zyfixer 按「−」移除，再按「＋」重新加入。
 
 ## 注意事項
 
