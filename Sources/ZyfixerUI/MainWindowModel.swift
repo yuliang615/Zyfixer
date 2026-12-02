@@ -255,7 +255,8 @@ final class MainWindowModel: ObservableObject {
     /// One click in a folder panel that already shows the right folder. What the system then allows is checked by
     /// opening the folder; when it still refuses, the notice points to Full Disk Access instead.
     func pickFolder(_ which: PickedFolder) {
-        let folder = which == .zhuyinData ? SystemPermissions.imeContainerLibrary : SystemPermissions.addressBookFolder
+        let folder = which == .zhuyinData ? SystemPermissions.imeContainerData : SystemPermissions.addressBookFolder
+        let probe = which == .zhuyinData ? SystemPermissions.imeContainerLibrary : SystemPermissions.addressBookFolder
         guard FileManager.default.fileExists(atPath: folder) else {
             folderPickNotice = which == .zhuyinData
                 ? "這台 Mac 還沒用過蘋果注音。請先切到注音打一個字，再回來按「選擇資料夾」。"
@@ -274,15 +275,17 @@ final class MainWindowModel: ObservableObject {
             : "請直接按「允許」，讓 Zyfixer 認得通訊錄裡的人名。"
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard url.resolvingSymlinksInPath().standardizedFileURL.path == URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path else {
+        let picked = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let accepted = [folder, probe].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path }
+        guard accepted.contains(picked) else {
             folderPickNotice = "請維持原本選好的資料夾，再按一次「允許」。"
             return
         }
-        guard SystemPermissions.canList(folder) else {
+        guard SystemPermissions.canList(probe) else {
             folderPickNotice = "這台 Mac 不接受這個方式，請改到「系統設定」開啟「完全取用磁碟」。"
             return
         }
-        SystemPermissions.recordChosenFolder(folder)
+        SystemPermissions.recordChosenFolder(picked == accepted[1] ? probe : folder)
         folderPickNotice = nil
         refresh()
     }

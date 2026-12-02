@@ -178,10 +178,16 @@ public enum SystemPermissions {
         return (errno == EPERM || errno == EACCES) ? .missing : .granted
     }
 
-    /// Library folder inside the Apple Zhuyin container. Granting this folder (not LanguageModeling itself) keeps
-    /// working when Apple recreates LanguageModeling, and it already exists before the first Zhuyin keystroke.
+    /// Data folder of the Apple Zhuyin container: the folder the folder panel offers. Measured on 15.7.3, 27.2.1 and
+    /// 27.3: the panel opens with it as the current folder, and allowing it keeps working after relaunch, reboot,
+    /// login start and for child processes (allowing the container folder itself does not last on 27.2.1).
+    public static var imeContainerData: String {
+        (realHomeDirectoryPath() as NSString).appendingPathComponent("Library/Containers/com.apple.inputmethod.TCIM/Data")
+    }
+
+    /// Library folder inside that Data folder; LanguageModeling (the learning data) lives under it.
     public static var imeContainerLibrary: String {
-        (realHomeDirectoryPath() as NSString).appendingPathComponent("Library/Containers/com.apple.inputmethod.TCIM/Data/Library")
+        (imeContainerData as NSString).appendingPathComponent("Library")
     }
 
     public static var addressBookFolder: String {
@@ -217,7 +223,7 @@ public enum SystemPermissions {
     /// Library folder picked once in a folder panel. Measured by actually opening the folder, never by version.
     public static func learningDataAccess() -> FullDiskAccessState {
         if fullDiskAccess() == .granted { return .granted }
-        guard chosenFolders().contains(imeContainerLibrary) else { return .missing }
+        guard chosenFolders().contains(where: { $0 == imeContainerData || $0 == imeContainerLibrary }) else { return .missing }
         return canList(imeContainerLibrary) ? .granted : .missing
     }
 
