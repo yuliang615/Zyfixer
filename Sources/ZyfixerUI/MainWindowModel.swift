@@ -25,6 +25,8 @@ final class MainWindowModel: ObservableObject {
     @Published private(set) var accessibility = true
     @Published private(set) var diskAccess: DiskAccess = .granted
     @Published private(set) var contactsReadable = false
+    /// Accessibility granted through 27.3's "Choose Apps": trusted, yet no event tap can be created.
+    @Published private(set) var accessibilityLimitedToChosenApps = false
     @Published private(set) var folderPickNotice: String?
     @Published private(set) var capture: CaptureStatus?
     private var practiceWord: (word: String, reading: String, composing: String, time: Double)?
@@ -102,6 +104,17 @@ final class MainWindowModel: ObservableObject {
 
     private var permissionCheck: Timer?
 
+    private var lastTapProbe: (at: Date, works: Bool)?
+
+    /// Creating a probe tap talks to the window server, so refreshes (which can follow every status write) reuse the
+    /// answer for a second, the same pace the capture process already probes at.
+    private func tapProbe() -> Bool {
+        if let last = lastTapProbe, Date().timeIntervalSince(last.at) < TapPermission.checkInterval { return last.works }
+        let works = TapPermission.canInstallTaps()
+        lastTapProbe = (Date(), works)
+        return works
+    }
+
     private func checkPermissionsWhileMissing(_ missing: Bool) {
         if missing, fromApp, preview?.onboardingStep == nil {
             guard permissionCheck == nil else { return }
@@ -178,8 +191,10 @@ final class MainWindowModel: ObservableObject {
         var missing = 0
         // On 27.3 "Choose Apps" leaves AXIsProcessTrusted() true while no event tap can be created (measured 12/02),
         // so a working tap is what counts as granted.
-        accessibility = AXIsProcessTrusted() && TapPermission.canInstallTaps() && !TapPermission.paused
-            && !pretendMissing.contains("輔助使用")
+        let trusted = AXIsProcessTrusted()
+        let tapsWork = trusted && tapProbe()
+        accessibility = tapsWork && !TapPermission.paused && !pretendMissing.contains("輔助使用")
+        accessibilityLimitedToChosenApps = trusted && !tapsWork && !pretendMissing.contains("輔助使用")
         if !accessibility { missing += 1 }
         switch pretendMissing.contains("注音詞庫資料夾") ? .missing : SystemPermissions.learningDataAccess() {
         case .granted: diskAccess = .granted

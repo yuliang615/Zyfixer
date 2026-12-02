@@ -149,7 +149,12 @@ struct OnboardingView: View {
             }
             .padding(.vertical, 14)
 
-            if !model.accessibility {
+            if model.accessibilityLimitedToChosenApps {
+                Text(Self.chosenAppsFix)
+                    .font(.callout).foregroundStyle(ZyfixerColor.danger).fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 36)
+                    .padding(.bottom, 12)
+            } else if !model.accessibility {
                 Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override 選項（不要按藍色的 Choose Apps），接著逐項按「好」並允許。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 36)
@@ -202,6 +207,9 @@ struct OnboardingView: View {
             }
         }
     }
+
+    static let chosenAppsFix = "剛才選到了藍色的 Choose Apps，Zyfixer 還偵測不到按鍵。請在清單點選 Zyfixer 按「−」移除，"
+        + "再按「＋」點 Zyfixer，這次選灰色的 Override System Protections，逐項按「好」並允許。"
 
     static var appBundle: URL? {
         guard let path = ProcessInfo.processInfo.environment["ZYFIXER_APP_BUNDLE"], !path.isEmpty,

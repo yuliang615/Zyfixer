@@ -171,7 +171,8 @@ struct SettingsPane: View {
             }
 
             if expanded {
-                permissionRow(title: "輔助使用", why: "用於偵測框詞操作。",
+                permissionRow(title: "輔助使用",
+                              why: model.accessibilityLimitedToChosenApps ? OnboardingView.chosenAppsFix : "用於偵測框詞操作。",
                               granted: model.accessibility, pane: "Privacy_Accessibility")
                 rowDivider
                 folderRow(title: "注音詞庫資料夾", why: "備份與更新蘋果注音詞庫。",
