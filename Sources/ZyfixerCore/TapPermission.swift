@@ -11,13 +11,18 @@ public enum TapPermission {
         return t
     }()
 
+    /// Zyfixer needs both kinds of tap: one that can hold keys (framing) and one that only listens (composing sync).
+    /// On 27.3 "Choose Apps" with an app in its list, the holding tap can still be created while the listening one
+    /// cannot (measured 12/02), and keys in other apps are not caught — so both must be creatable.
     public static func canInstallTaps() -> Bool {
-        guard let probe = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
-            eventsOfInterest: CGEventMask(1) << CGEventType.keyDown.rawValue,
-            callback: { _, _, event, _ in Unmanaged.passUnretained(event) }, userInfo: nil
-        ) else { return false }
-        CFMachPortInvalidate(probe)
+        for options in [CGEventTapOptions.defaultTap, .listenOnly] {
+            guard let probe = CGEvent.tapCreate(
+                tap: .cgSessionEventTap, place: .tailAppendEventTap, options: options,
+                eventsOfInterest: CGEventMask(1) << CGEventType.keyDown.rawValue,
+                callback: { _, _, event, _ in Unmanaged.passUnretained(event) }, userInfo: nil
+            ) else { return false }
+            CFMachPortInvalidate(probe)
+        }
         return true
     }
 

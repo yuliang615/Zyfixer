@@ -189,12 +189,13 @@ final class MainWindowModel: ObservableObject {
 
         let pretendMissing = preview?.missingPermissions ?? []
         var missing = 0
-        // On 27.3 "Choose Apps" leaves AXIsProcessTrusted() true while no event tap can be created (measured 12/02),
-        // so a working tap is what counts as granted.
+        // On 27.3 "Choose Apps" leaves AXIsProcessTrusted() true while the taps Zyfixer needs cannot all be created
+        // (measured 12/02), so working taps are what count as granted. The capture side reports its own taps failing
+        // through TapPermission.paused, which lands on the same fix text.
         let trusted = AXIsProcessTrusted()
         let tapsWork = trusted && tapProbe()
         accessibility = tapsWork && !TapPermission.paused && !pretendMissing.contains("輔助使用")
-        accessibilityLimitedToChosenApps = trusted && !tapsWork && !pretendMissing.contains("輔助使用")
+        accessibilityLimitedToChosenApps = trusted && (!tapsWork || TapPermission.paused) && !pretendMissing.contains("輔助使用")
         if !accessibility { missing += 1 }
         switch pretendMissing.contains("注音詞庫資料夾") ? .missing : SystemPermissions.learningDataAccess() {
         case .granted: diskAccess = .granted
