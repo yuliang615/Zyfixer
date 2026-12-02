@@ -11,9 +11,12 @@ import ZyfixerCore
 public enum AppleZhuyinDebugLog {
     public static let debugSwitchKey = "IMKServerClientXPCTracing"
 
-    public static func enableSwitchAndRestartZhuyin(verifyLayout: Bool = true) -> String? {
+    /// `waitUntilReady: false` is for when the current input source is not Zhuyin: the old process is still ended
+    /// (so the next one writes the debug log), but there is nothing to wait for — macOS starts Zhuyin again when it is
+    /// selected (measured 12/02: in ABC the new one may not come up within 8 s), and no keys need holding.
+    public static func enableSwitchAndRestartZhuyin(verifyLayout: Bool = true, waitUntilReady: Bool = true) -> String? {
         if let errMsg = writeDebugSwitch(enabled: true) { return errMsg }
-        restartZhuyin(verifyLayout: verifyLayout)
+        restartZhuyin(verifyLayout: verifyLayout, waitUntilReady: waitUntilReady)
         return nil
     }
 
@@ -91,7 +94,7 @@ public enum AppleZhuyinDebugLog {
         return nil
     }
 
-    static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true) {
+    static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true, waitUntilReady: Bool = true) {
         lastRestartNotes = []
         lastRestartCouldNotTell = nil
         if !skipComposingWait {
@@ -106,6 +109,19 @@ public enum AppleZhuyinDebugLog {
         let pidList = appleZhuyinPIDs()
         if case .notSeen(let ms) = flushLearningToDisk() {
             lastRestartNotes.append("蘋果注音寫回逾時（\(ms) ms）")
+        }
+        guard waitUntilReady else {
+            writeQuietly("\(clockStamp())　重開蘋果注音：目前不是注音輸入法，結束舊的行程後不等新的上線（切回注音時系統會叫起來）。\n",
+                         to: STDERR_FILENO)
+            for pidValue in pidList { _ = kill(pidValue, SIGKILL) }
+            let start = Date()
+            while Date().timeIntervalSince(start) < 2, pidList.contains(where: { kill($0, 0) == 0 }) {
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            DispatchQueue.global().async {
+                if let problem = askLaunchAgentToLaunchZhuyin() { writeQuietly("\(problem)。\n", to: STDERR_FILENO) }
+            }
+            return
         }
         KeyHold.begin()
         defer { KeyHold.end() }

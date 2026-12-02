@@ -69,11 +69,14 @@ public final class LogCollector {
         if needRestart {
             let layoutBefore = AppleZhuyinDebugLog.keyboardLayoutRightNow()
             let sourceBefore = AppleZhuyinDebugLog.inputSourceRightNow()
-            if let errMsg = AppleZhuyinDebugLog.enableSwitchAndRestartZhuyin(verifyLayout: false) {
+            // Outside Zhuyin nothing connects to the new Zhuyin until it is selected, so neither its start nor an
+            // Overriding keyboard line is coming: waiting for them only held the guide on "starting" (2–10 s).
+            let zhuyinInUse = sourceBefore == "com.apple.inputmethod.TCIM.Zhuyin"
+            if let errMsg = AppleZhuyinDebugLog.enableSwitchAndRestartZhuyin(verifyLayout: false, waitUntilReady: zhuyinInUse) {
                 readVal.stop()
                 return "打不開蘋果注音的除錯紀錄：\(errMsg)"
             }
-            _ = overrideSem.wait(timeout: .now() + 2.0)
+            if zhuyinInUse { _ = overrideSem.wait(timeout: .now() + 2.0) }
             overrideLock.lock()
             waitingForStartupOverride = false
             let seenOverride = startupOverrideLayout
@@ -86,7 +89,7 @@ public final class LogCollector {
                 writeQuietly("⚠ \(note)\n", to: STDERR_FILENO)
                 log.write("重開蘋果注音之後鍵盤配置變了", ["說明": note])
                 restartWarning = note
-            } else if seenOverride == nil {
+            } else if seenOverride == nil, zhuyinInUse {
                 AppleZhuyinDebugLog.checkZhuyinLayoutAfterRestart(beforeLayout: layoutBefore, beforeSource: sourceBefore)
                 if let layoutNote = AppleZhuyinDebugLog.lastRestartNotes.last, layoutNote.contains("鍵盤配置偏移") {
                     log.write("重開蘋果注音之後鍵盤配置變了", ["說明": layoutNote])

@@ -102,6 +102,9 @@ public enum MainWindowApp {
         if let window {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+            // macOS can refuse the activation (measured 12/02: after "Open Anyway" the app was started while
+            // Gatekeeper held it, so its time to come forward had passed). The window still goes on top of the others.
+            window.orderFrontRegardless()
         }
     }
 

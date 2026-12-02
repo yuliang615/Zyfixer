@@ -158,7 +158,7 @@ final class Phase2Loop {
             }
             if check.ready { return nil }
             if let status = check.status { return status }
-            Thread.sleep(forTimeInterval: 0.5)
+            Thread.sleep(forTimeInterval: 0.05)
         }
     }
 

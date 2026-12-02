@@ -112,16 +112,25 @@ final class MainWindowModel: ObservableObject {
     /// Creating a probe tap talks to the window server, so refreshes (which can follow every status write) reuse the
     /// answer for a second, the same pace the capture process already probes at.
     private func tapProbe() -> Bool {
-        if let last = lastTapProbe, Date().timeIntervalSince(last.at) < TapPermission.checkInterval { return last.works }
+        // A "no" is kept only briefly, so a permission just granted shows up on the next quick check.
+        if let last = lastTapProbe,
+           Date().timeIntervalSince(last.at) < (last.works ? TapPermission.checkInterval : Self.missingPermissionCheck) {
+            return last.works
+        }
         let works = TapPermission.canInstallTaps()
         lastTapProbe = (Date(), works)
         return works
     }
 
+    /// While the guide waits for a permission, it looks again this often, so it moves on soon after the switch.
+    private static let missingPermissionCheck: TimeInterval = 0.25
+
     private func checkPermissionsWhileMissing(_ missing: Bool) {
         if missing, fromApp, preview?.onboardingStep == nil {
             guard permissionCheck == nil else { return }
-            permissionCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+            permissionCheck = Timer.scheduledTimer(withTimeInterval: Self.missingPermissionCheck, repeats: true) { [weak self] _ in
+                self?.refresh()
+            }
         } else {
             permissionCheck?.invalidate()
             permissionCheck = nil
@@ -306,9 +315,7 @@ final class MainWindowModel: ObservableObject {
             guard panel.runModal() == .OK, let url = panel.url else { return }
             let picked = url.resolvingSymlinksInPath().standardizedFileURL.path
             guard accepted.contains(picked) else {
-                message = which == .zhuyinData
-                    ? "剛剛選到別的資料夾了。請保持原本停好的 Data 資料夾，直接按「允許」。"
-                    : "剛剛選到別的資料夾了。請保持原本停好的資料夾，直接按「允許」。"
+                message = "剛剛選到別的資料夾了，請直接按「允許」。"
                 continue
             }
             guard SystemPermissions.canList(probe) else {
