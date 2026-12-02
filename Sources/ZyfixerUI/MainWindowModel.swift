@@ -342,11 +342,6 @@ final class MainWindowModel: ObservableObject {
         refresh()
     }
 
-    func showOnboardingAgain() {
-        try? FileManager.default.removeItem(atPath: path(Phase2Files.onboardingDone))
-        refresh()
-    }
-
     @discardableResult
     func setToastPosition(_ position: ToastPosition) -> Bool {
         let dir = runDir

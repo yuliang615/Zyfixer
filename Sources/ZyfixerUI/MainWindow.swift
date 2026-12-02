@@ -363,12 +363,6 @@ public enum MainWindowApp {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        if ProcessInfo.processInfo.environment["ZYFIXER_APP"] != nil {
-            let guide = NSMenuItem(title: "顯示使用引導", action: #selector(QuitTarget.showGuide(_:)), keyEquivalent: "")
-            guide.target = QuitTarget.shared
-            appMenu.addItem(guide)
-            appMenu.addItem(.separator())
-        }
         appMenu.addItem(withTitle: "隱藏 Zyfixer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         if ProcessInfo.processInfo.environment["ZYFIXER_APP"] != nil {
@@ -421,7 +415,6 @@ public enum MainWindowApp {
 final class QuitTarget: NSObject {
     static let shared = QuitTarget()
     weak var model: MainWindowModel?
-    @objc func showGuide(_ sender: Any?) { model?.showOnboardingAgain() }
     @objc func quit(_ sender: Any?) {
         if let model, !MainWindowApp.settleUnsavedRemovals(model, leaving: "結束") { return }
         guard let model, model.phase2Running else { NSApp.terminate(nil); return }

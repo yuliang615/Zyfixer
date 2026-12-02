@@ -61,7 +61,14 @@ struct OnboardingView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Zyfixer")
         .onChange(of: ready) { now in
-            if now, step == 0 { step = 1 }
+            guard model.preview?.onboardingStep == nil else { return }
+            if now, step == 0 {
+                step = 1
+            } else if !now, step == 1 {
+                // A permission went away mid-practice: back to the permissions, which come forward again by themselves.
+                model.practiceFocused(false)
+                step = 0
+            }
         }
         .onDisappear { model.practiceFocused(false) }
     }
