@@ -141,7 +141,7 @@ struct OnboardingView: View {
                 number: 1,
                 title: "輔助使用",
                 why: "用於偵測框詞操作。",
-                how: "打開系統設定並開啟 Zyfixer。",
+                how: "打開系統設定並開啟 Zyfixer；清單裡沒有就按「＋」加入。",
                 granted: model.accessibility
             ) {
                 _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
@@ -155,7 +155,7 @@ struct OnboardingView: View {
                 number: 2,
                 title: "完整磁碟取用權限",
                 why: "備份與更新注音詞庫。",
-                how: "打開系統設定並開啟 Zyfixer。",
+                how: "打開系統設定並開啟 Zyfixer（清單裡沒有就按「＋」加入）；若只開到總頁，請自行點進「完全取用磁碟」。",
                 granted: model.diskAccess == .granted
             ) {
                 openedDiskSettings = true
@@ -163,17 +163,12 @@ struct OnboardingView: View {
             }
             .padding(.vertical, 14)
 
-            if model.diskAccess != .granted {
+            if model.missingPermissions > 0 {
                 HStack(alignment: .center, spacing: 10) {
-                    if let bundle = Self.appBundle {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: bundle.path))
-                            .resizable().frame(width: 32, height: 32)
-                            .onDrag { NSItemProvider(object: bundle as NSURL) }
-                        Text("清單中找不到時，可將圖示拖進清單或按「＋」加入。")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("若系統跳出三個按鈕的確認視窗，請改選灰色的 Override／Bypass 選項（不要按藍色預設按鈕），再逐項按「好」確認。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    if openedDiskSettings {
+                    if openedDiskSettings && model.diskAccess != .granted {
                         Button("重新啟動 Zyfixer") { model.relaunchApp() }
                             .buttonStyle(SecondaryButtonStyle())
                             .fixedSize()
