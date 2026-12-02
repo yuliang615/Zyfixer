@@ -426,9 +426,40 @@ final class HeldKeys {
     var log: ((String, [String: Any]) -> Void)?
     var onHoldEnded: (() -> Void)?
 
-    init(modeProvider: @escaping () -> CapsLockSwitchMode = { CapsLockModeDetector.current() }) {
+    /// Whether the current input source is Apple Zhuyin. Read and updated on the main thread only (TIS is not safe
+    /// elsewhere); starts true so nothing changes until the first reading.
+    private var zhuyinActive = true
+    private var inputSourceObserver: NSObjectProtocol?
+
+    private static func zhuyinIsCurrent() -> Bool {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return false }
+        return (Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String) == "com.apple.inputmethod.TCIM.Zhuyin"
+    }
+
+    /// Keys only need holding while they would go to Zhuyin. In another input source (ABC after Caps Lock, say)
+    /// they never reach Zhuyin, and macOS does not relaunch Zhuyin until it is selected again, so holding them would
+    /// freeze typing until the person switches back.
+    func inputSourceChanged(zhuyin: Bool) {
+        lock.lock()
+        zhuyinActive = zhuyin
+        let holding = since != nil
+        lock.unlock()
+        if !zhuyin, holding { queue.async { [weak self] in self?.release(why: "已切換離注音輸入法") } }
+    }
+
+    private func watchInputSource() {
+        let read: () -> Void = { [weak self] in self?.inputSourceChanged(zhuyin: Self.zhuyinIsCurrent()) }
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
+        ) { _ in read() }
+        if Thread.isMainThread { read() } else { DispatchQueue.main.async(execute: read) }
+    }
+
+    init(modeProvider: @escaping () -> CapsLockSwitchMode = { CapsLockModeDetector.current() }, watchInputSource watch: Bool = true) {
         self.modeProvider = modeProvider
         self.latestMode = modeProvider()
+        defer { if watch { watchInputSource() } }
         let changed: (Int32) -> Void = { [weak self] _ in
             guard let self else { return }
             if let pid = Self.holdOwner() {
@@ -472,6 +503,7 @@ final class HeldKeys {
             letGo.remove(at: i)
             return false
         }
+        if since == nil, awaitingSentinel == nil, !zhuyinActive { return false }
         let currentHolder = Self.holdOwner()
         guard since != nil || currentHolder != nil || awaitingSentinel != nil else {
             if activeHoldPID != nil {

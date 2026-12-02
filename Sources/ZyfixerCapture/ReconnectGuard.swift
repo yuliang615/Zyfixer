@@ -61,8 +61,14 @@ final class ReconnectGuard {
         observers.append(DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
         ) { [weak self] _ in
+            guard let self else { return }
             let on = Self.zhuyinIsCurrent()
-            self?.locked { $0.zhuyinActive = on }
+            self.lock.lock()
+            self.zhuyinActive = on
+            let holding = self.heldSince != nil
+            self.lock.unlock()
+            // Keys held for Zhuyin to reconnect mean nothing once the person has left Zhuyin: let them through now.
+            if !on, holding { self.worker.async { [weak self] in self?.release(why: "已切換離注音輸入法") } }
         })
         notify_register_dispatch(KeyHold.name, &restartToken, worker) { [weak self] _ in
             guard let self else { return }
@@ -386,6 +392,13 @@ final class ReconnectGuard {
 
     private func heal() {
         lock.lock()
+        if !zhuyinActive {
+            lock.unlock()
+            writeQuietly("\(Self.clock())　看起來有程式只接上一半，但目前不是注音輸入法：不重開蘋果注音，扣住的鍵直接放行。\n",
+                         to: STDERR_FILENO)
+            worker.async { [weak self] in self?.step { $0.cancelHeal() } }
+            return
+        }
         if let last = lastHealAt, Date().timeIntervalSince(last) < Self.healCooldown {
             lock.unlock()
             writeQuietly("\(Self.clock())　有程式只接上一半新的蘋果注音，但 \(Int(Self.healCooldown)) 秒內已經重開修補過一次：這次不重開，等保底時間放行。\n",
@@ -511,7 +524,8 @@ final class ReconnectGuard {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
         p.arguments = ["stream", "--style", "ndjson", "--level", "debug", "--predicate",
                        "process == \"TCIM_Extension\" AND (eventMessage CONTAINS \"got IMKClient connection request\""
-                       + " OR eventMessage == \"Activate Server\" OR eventMessage CONTAINS \"Overriding keyboard\""
+                       + " OR eventMessage == \"Activate Server\" OR eventMessage == \"Deactivate Server\""
+                       + " OR eventMessage CONTAINS \"Overriding keyboard\""
                        + " OR eventMessage CONTAINS \"Get selected range\")"]
         let out = Pipe()
         p.standardOutput = out

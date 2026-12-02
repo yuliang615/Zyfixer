@@ -1,7 +1,7 @@
 import Foundation
 
 struct ConnectionGate: Equatable {
-    enum Signal: Equatable { case connectionRequest(pid_t?), activateServer, overridingKeyboard, selectedRange }
+    enum Signal: Equatable { case connectionRequest(pid_t?), activateServer, deactivateServer, overridingKeyboard, selectedRange }
 
     enum Outcome: Equatable {
         case none
@@ -133,6 +133,13 @@ struct ConnectionGate: Equatable {
         case .activateServer:
             round?.activate = true
             return .none
+        case .deactivateServer:
+            // The program switched away from Zhuyin before the connection finished (e.g. Caps Lock to ABC right after
+            // focusing it): a normal exit, not a half connection. Its pid stays unconnected for the next time.
+            guard let r = round, !r.overriding else { return .none }
+            if let pid = r.pid { pendingConnectionPIDs.remove(pid) }
+            round = nil
+            return isClosed ? .none : .open(why: "程式還沒接好就停用了蘋果注音（Deactivate Server），不是只接上一半")
         case .overridingKeyboard:
             if restarting { connectedDuringRestart = true }
             let first = !hasObservedLogSignals
@@ -158,6 +165,14 @@ struct ConnectionGate: Equatable {
             guard let r = round, r.activate, !r.overriding else { return .none }
             return halfConnection()
         }
+    }
+
+    /// A heal was asked for while the current input source is not Zhuyin: nothing to repair, so stop waiting.
+    mutating func cancelHeal() -> Outcome {
+        guard healing else { return .none }
+        healing = false
+        healedOnce = false
+        return isClosed ? .none : .open(why: "目前不是注音輸入法，不重開蘋果注音")
     }
 
     mutating func activateStalled(_ token: Int) -> Outcome {
@@ -213,6 +228,7 @@ struct ConnectionGate: Equatable {
             return .connectionRequest(pid_t(message[r.upperBound...].drop { !$0.isNumber }.prefix { $0.isNumber }))
         }
         if message == "Activate Server" || message.hasSuffix(" Activate Server") { return .activateServer }
+        if message == "Deactivate Server" || message.hasSuffix(" Deactivate Server") { return .deactivateServer }
         if message.contains("Overriding keyboard") { return .overridingKeyboard }
         if message.contains("Get selected range") { return .selectedRange }
         return nil
