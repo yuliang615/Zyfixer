@@ -7,6 +7,8 @@ import ZyfixerTracker
 
 enum Phase2App {
     private static var signalSources: [DispatchSourceSignal] = []
+    /// The loop once it is made (permissions given), so an update can run its clean-up before Sparkle takes over.
+    private static var currentLoop: Phase2Loop?
 
     static func run(projectDir: String) -> Never {
         let runDir = (projectDir as NSString).appendingPathComponent("run")
@@ -38,8 +40,12 @@ enum Phase2App {
         if environment["ZYFIXER_APP"] == "1", environment["ZYFIXER_LAUNCHER_WAITS_FOR_READY"] == "1" { kill(getppid(), SIGUSR2) }
         unsetenv("ZYFIXER_LAUNCHER_WAITS_FOR_READY")
 
+        AppUpdater.shutDownBeforeInstall = { proceed in shutDownForUpdate(runDir: runDir, proceed: proceed) }
+        AppUpdater.start()
+
         func begin() {
             let loop = Phase2Loop(projectDir: projectDir, runDir: runDir)
+            currentLoop = loop
             let quiet = !(ProcessInfo.processInfo.environment["ZYFIXER_START_QUIET"] ?? "").isEmpty
             loop.onStarted = { if !quiet { DispatchQueue.main.async { MainWindowApp.openOrFocus(runDir: runDir, logDir: logDir) } } }
             QuitRequestHandler.install(mayTurnOff: { loop.started })
@@ -77,7 +83,9 @@ enum Phase2App {
             }
             startWatchingParent { DispatchQueue.main.async { if waiting { closeWindow(runDir: runDir); exit(2) } } }
             guard let window = MainWindowApp.openOrFocus(runDir: runDir, logDir: logDir) else { exit(2) }
-            window.terminationHandler = { _ in DispatchQueue.main.async { if waiting { exit(2) } } }
+            window.terminationHandler = { _ in
+                DispatchQueue.main.async { if waiting && !AppUpdater.shuttingDownForUpdate { exit(2) } }
+            }
             print("還少權限，沒有開始抓字：視窗說是哪一個。")
 
             let folder = open(runDir, O_EVTONLY)
@@ -131,6 +139,12 @@ enum Phase2App {
             let result = loop.run()
             if loop.started { closeWindow(runDir: runDir) }
             DispatchQueue.main.async {
+                if AppUpdater.shuttingDownForUpdate {
+                    // The loop ended because the update's clean-up stopped the collector. Sparkle quits this process
+                    // when it is ready to install (QuitRequestHandler), and the launcher follows.
+                    AppUpdater.log("主迴圈收好了，等 Sparkle 結束這一支再換版。")
+                    return
+                }
                 var lines: [String] = []
                 let engineSaid = (loop.startProblem ?? "") + "\n" + loop.lastEngineLines.joined(separator: "\n")
                 if loop.otherCollectorRunning {
@@ -146,6 +160,63 @@ enum Phase2App {
                 exit(result.status)
             }
         }
+    }
+
+    /// Before Sparkle replaces the app: the same clean-up as quitting (wait for a word being written, stop the collector,
+    /// restart Apple Zhuyin once with its debug switch off, which waits until nobody is composing) and the window
+    /// closed, while this process stays. `proceed` runs on the main thread when all of it is done.
+    private static func shutDownForUpdate(runDir: String, proceed: @escaping () -> Void) {
+        let loop = currentLoop
+        DispatchQueue.global().async {
+            if let loop {
+                if loop.started { AppleZhuyinDebugLog.turnSwitchSettingOffNow() }
+                loop.cleanup()
+            }
+            AppUpdater.log("抓字程式收好了。")
+            DispatchQueue.main.async {
+                closeWindowAndWait(runDir: runDir) {
+                    markRelaunchByUpdate(runDir: runDir)
+                    proceed()
+                }
+            }
+        }
+    }
+
+    /// The new version Sparkle opens right after this starts quietly (no window, no activation): the person just clicked
+    /// "安裝並重新啟動" and is likely back to typing. Its launcher takes this mark; a missing permission
+    /// still brings up the guide as usual.
+    private static func markRelaunchByUpdate(runDir: String) {
+        let path = (runDir as NSString).appendingPathComponent(Phase2Files.relaunchedByUpdate)
+        if IPCStore.writeText("\(Int(Date().timeIntervalSince1970))\n", to: path) {
+            AppUpdater.log("留了記號讓新版安靜啟動。")
+        } else {
+            AppUpdater.log("寫不進讓新版安靜啟動的記號（\(path)），新版會照一般方式打開視窗。")
+        }
+    }
+
+    /// The window gone for good before Sparkle is let go: Sparkle asks every running process of the app to quit and
+    /// starts replacing it as soon as the first one has, so none of them may still be on its way out.
+    private static func closeWindowAndWait(runDir: String, then proceed: @escaping () -> Void) {
+        guard let pid = MainWindowApp.runningWindow(runDir: runDir) else {
+            AppUpdater.log("沒有開著的視窗。")
+            proceed()
+            return
+        }
+        let exited = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        var done = false
+        func finish(_ note: String) {
+            guard !done else { return }
+            done = true
+            exited.cancel()
+            AppUpdater.log(note)
+            proceed()
+        }
+        exited.setEventHandler { finish("視窗程式結束了。") }
+        exited.resume()
+        kill(pid, SIGTERM)
+        if kill(pid, 0) != 0 { finish("視窗程式已經不在了。") }
+        // Only a safety net: Sparkle asks it to quit again anyway.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { finish("視窗程式 10 秒還沒結束，照樣交給 Sparkle（它會再要求結束一次）。") }
     }
 
     private static func permissionMissing(prompt: Bool) -> Bool {

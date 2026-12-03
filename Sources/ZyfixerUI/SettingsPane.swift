@@ -59,7 +59,7 @@ struct SettingsPane: View {
 
             diagnosticsAndBackupsSection
         }
-        .padding(.bottom, 16)
+        .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -77,7 +77,7 @@ struct SettingsPane: View {
         }
         .frame(minHeight: 32)
         .padding(.horizontal, 24)
-        .padding(.top, 16)
+        .padding(.top, 12)
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -85,7 +85,7 @@ struct SettingsPane: View {
             .font(.title3.weight(.semibold))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
-            .padding(.top, 16)
+            .padding(.top, 12)
     }
 
     private func row<Badge: View, Control: View>(
@@ -112,7 +112,7 @@ struct SettingsPane: View {
         }
         .frame(minHeight: 32)
         .padding(.horizontal, 24)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 
     private func row<Control: View>(_ title: String, detail: String? = nil,
@@ -213,15 +213,27 @@ struct SettingsPane: View {
 
     private var launchSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionHeader("啟動")
+            sectionHeader(model.updatesAvailable ? "啟動與更新" : "啟動")
             row("開機自動啟動") {
                 OnOffSwitch(title: "開機自動啟動", isOn: Binding(
                     get: { model.launchAtLogin },
                     set: { _ = model.setLaunchAtLogin($0) }
                 ))
             }
+            if model.updatesAvailable {
+                rowDivider
+                // Handled by the long-running program's loop: while it is not running (permissions still being given)
+                // the command would be thrown away when it starts, so the switch waits until it runs.
+                row("自動檢查更新") {
+                    OnOffSwitch(title: "自動檢查更新", isOn: Binding(
+                        get: { model.automaticUpdateChecks },
+                        set: { model.setAutomaticUpdateChecks($0) }
+                    ))
+                    .disabled(!model.phase2Running)
+                }
+            }
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
     }
 
     private var toastPositionSection: some View {
@@ -234,7 +246,7 @@ struct SettingsPane: View {
                 }
             }
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
     }
 
     private var diagnosticsAndBackupsSection: some View {
@@ -271,7 +283,7 @@ struct SettingsPane: View {
                 }
             }
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
     }
 
     private var logSummaryText: String {

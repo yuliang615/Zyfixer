@@ -437,6 +437,12 @@ final class Phase2Loop {
             postAddUndo?.disarm()
             removeRetryStop.pressedByHand()
             runRemove()
+        case UpdateChannel.checkCommand:
+            // Sparkle lives on the main thread; this loop runs on its own thread.
+            DispatchQueue.main.async { AppUpdater.checkNow() }
+        case UpdateChannel.automaticOnCommand, UpdateChannel.automaticOffCommand:
+            let on = command == UpdateChannel.automaticOnCommand
+            DispatchQueue.main.async { AppUpdater.setAutomaticChecks(on) }
         default:
             break
         }

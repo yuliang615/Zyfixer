@@ -14,6 +14,11 @@ let package = Package(
         .executable(name: "ZyfixerCapture", targets: ["ZyfixerCapture"]),
         .executable(name: "ZyfixerApp", targets: ["ZyfixerApp"]),
     ],
+    dependencies: [
+        // Updates (menu bar "檢查更新…", settings page). Pinned: the framework is copied into the app and signed
+        // with the app's identity by the packaging script.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+    ],
     targets: [
         .target(name: "ZyfixerCore", path: "Sources/ZyfixerCore"),
         .target(
@@ -44,12 +49,18 @@ let package = Package(
         ),
         .executableTarget(
             name: "ZyfixerCapture",
-            dependencies: ["ZyfixerCore", "ZyfixerFakes", "ZyfixerApple", "ZyfixerDictionary", "ZyfixerUI", "ZyfixerTracker"],
+            dependencies: [
+                "ZyfixerCore", "ZyfixerFakes", "ZyfixerApple", "ZyfixerDictionary", "ZyfixerUI", "ZyfixerTracker",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             path: "Sources/ZyfixerCapture",
-            exclude: ["Info.plist"],
+            // No Info.plist linked into the program (until 2026-12-03 it carried one with only a name, for runs from
+            // .build/release): inside Zyfixer.app that one hid the app's own Info.plist from Bundle.main, so the
+            // program had no bundle identifier, version or update settings.
             linkerSettings: [.unsafeFlags([
-                "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
-                "-Xlinker", "Sources/ZyfixerCapture/Info.plist"
+                // Inside Zyfixer.app the program is Contents/MacOS/ZyfixerCapture and Sparkle.framework is in
+                // Contents/Frameworks. (Run from .build/release, SwiftPM's own @loader_path finds the copy there.)
+                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
             ])]
         ),
         .executableTarget(name: "ZyfixerApp", path: "Sources/ZyfixerApp"),

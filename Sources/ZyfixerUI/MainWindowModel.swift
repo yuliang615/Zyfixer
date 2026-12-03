@@ -367,6 +367,21 @@ final class MainWindowModel: ObservableObject {
         _ = IPCStore.writeText("\(Date().timeIntervalSince1970)\n", to: mark)
     }
 
+    /// Updates (settings page). Shown only in Zyfixer.app (UpdateChannel.isAvailable); the long-running program does the
+    /// work, so both controls send it a command and wait for nothing.
+    let updatesAvailable = UpdateChannel.isAvailable
+    let appVersion = UpdateChannel.shortVersion
+    @Published private(set) var automaticUpdateChecks = UpdateChannel.automaticChecksEnabled
+
+    func setAutomaticUpdateChecks(_ on: Bool) {
+        automaticUpdateChecks = on
+        send(on ? UpdateChannel.automaticOnCommand : UpdateChannel.automaticOffCommand)
+    }
+
+    func checkForUpdates() {
+        send(UpdateChannel.checkCommand)
+    }
+
     @discardableResult
     func setLaunchAtLogin(_ enabled: Bool) -> Bool {
         let launchDir = LoginItemStore.defaultLaunchAgentsDir(realHome: ZhuyinEngineBridge.realHomeDirectory())

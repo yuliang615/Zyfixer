@@ -111,7 +111,7 @@ struct MainWindowView: View {
                 onOpenSettings: { navigate(to: .settings) }
             )
         case .settings: SettingsPane(model: model)
-        case .about: AboutPane()
+        case .about: AboutPane(model: model)
         }
     }
 
@@ -211,6 +211,8 @@ private struct TopBarIconButton: View {
 }
 
 struct AboutPane: View {
+    @ObservedObject var model: MainWindowModel
+
     private var appVersion: String {
         if let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String { return v }
         var url = (Bundle.main.executableURL ?? Bundle.main.bundleURL).resolvingSymlinksInPath()
@@ -229,11 +231,25 @@ struct AboutPane: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 16) {
                 BrandTile(size: 56)
+                // The button sits on the version line (same text baseline).
+                HStack(alignment: .lastTextBaseline, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Zyfixer")
                         .font(.title2.weight(.bold))
                     Text("版本 \(appVersion)")
                         .foregroundStyle(.secondary)
+                }
+                if model.updatesAvailable {
+                    Spacer(minLength: 12)
+                    // The long-running program checks (menu bar "檢查更新⋯" does the same); it reads commands only
+                    // while it runs, so the button waits for that.
+                    Button { model.checkForUpdates() } label: {
+                        IconTitle(title: "檢查更新", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(OutlinedButtonStyle())
+                    .fixedSize()
+                    .disabled(!model.phase2Running)
+                }
                 }
             }
             .padding(.horizontal, 24)
@@ -249,7 +265,7 @@ struct AboutPane: View {
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("完全在本機運作，不連網，所有資料只存在這台 Mac。")
+                Text("打字內容與詞庫只存在這台 Mac，不會上傳；只有在檢查更新時才會連網。")
                     .font(.body)
                     .foregroundStyle(.secondary)
             }

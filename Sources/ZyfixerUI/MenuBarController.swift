@@ -13,12 +13,15 @@ struct MenuData {
     var lastApplyDate: Date?
     var lastApplyBackup: String?
     var pendingWordCount = 0
+    /// "檢查更新⋯" is offered (UpdateChannel.isAvailable: running from inside Zyfixer.app).
+    var updatesAvailable = false
 }
 
 func collectMenuData(runDir: String, includeFullMenu: Bool) -> MenuData {
     var menuData = MenuData(
         hasAccessibilityPermission: !TapPermission.paused && TapPermission.canInstallTapsRecently(),
         currentVal: Date())
+    menuData.updatesAvailable = UpdateChannel.isAvailable
 
     menuData.pendingWordCount = groupPendingWords(readPendingWords(runDir: runDir)).count
     if includeFullMenu {
@@ -65,7 +68,7 @@ enum OverallStatus {
 private var permissionOwnerName: String { SystemPermissions.permissionHolder }
 
 struct MenuRow {
-    enum rowKind { case detailText, separator, quitCollector, applyNow, undoLastApply, submenu, dismissPendingWord, openMainWindow, openSettingsAndHistory }
+    enum rowKind { case detailText, separator, quitCollector, applyNow, undoLastApply, submenu, dismissPendingWord, openMainWindow, openSettingsAndHistory, checkForUpdates }
     var kind: rowKind
     var textVal = ""
     var indentLevel = 0
@@ -111,6 +114,9 @@ func buildMenuLayout(_ menuData: MenuData) -> MenuLayout {
     layoutRows += dictionarySectionRows(menuData)
     layoutRows.append(.separator)
     layoutRows.append(MenuRow(kind: .openSettingsAndHistory, textVal: "設定⋯"))
+    if menuData.updatesAvailable {
+        layoutRows.append(MenuRow(kind: .checkForUpdates, textVal: "檢查更新⋯"))
+    }
     layoutRows.append(MenuRow(kind: .quitCollector, textVal: "結束 Zyfixer"))
     return MenuLayout(assessment: assessment, rows: layoutRows)
 }
@@ -239,6 +245,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             let menuItem = NSMenuItem(title: lineText.textVal, action: #selector(openSettingsPane), keyEquivalent: "")
             menuItem.target = self
             return menuItem
+        case .checkForUpdates:
+            let menuItem = NSMenuItem(title: lineText.textVal, action: #selector(checkForUpdatesAction), keyEquivalent: "")
+            menuItem.target = self
+            return menuItem
         }
     }
 
@@ -249,6 +259,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc(writeNow:) private func applyNowAction(_ sourceVal: Any?) { sendCommandToPhase2("write-now") }
+    @objc(checkForUpdates:) private func checkForUpdatesAction(_ sourceVal: Any?) { sendCommandToPhase2(UpdateChannel.checkCommand) }
     @objc(openWindow:) private func openMainWindow(_ sourceVal: Any?) { MainWindowApp.openOrFocus(runDir: runDir, logDir: logDir) }
 
     @objc(skipWord:) private func dismissPendingWord(_ sourceVal: Any?) {

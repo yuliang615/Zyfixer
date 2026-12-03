@@ -95,6 +95,10 @@ public enum Phase2Files {
     public static let removeResult = "移除結果.txt"
     public static let removedHistory = "已經移除的紀錄.txt"
     public static let permissionError = "權限啟動失敗.txt"
+    /// Written by the old version just before Sparkle replaces the app and opens the new one; the launcher of the new
+    /// one takes it (and deletes it) to start quietly. Its name is repeated in Sources/ZyfixerApp/main.swift, which has
+    /// no dependencies.
+    public static let relaunchedByUpdate = "更新後重開.txt"
 }
 
 public struct RemoveWordJob: Codable, Equatable {

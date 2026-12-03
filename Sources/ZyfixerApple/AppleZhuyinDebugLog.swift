@@ -342,15 +342,41 @@ public enum AppleZhuyinDebugLog {
         return isPresent
     }
 
+    /// A field that has already answered can stop answering for a moment while its app is busy: TextEdit autosaving
+    /// held its main thread 0.58 s (ViewBridge "VBWAIT"), longer than one read (0.30 s, retried once), and the restart
+    /// then cut the word being typed (27.3 beta 3, 12/03). So only a field never read is given up on at once (as
+    /// before: often System Settings right after a permission, which may never answer); a readable one gets up to 5 s
+    /// of no answers, and while someone is known to be composing there, no limit — the wait ends when it answers again
+    /// (composing or not) or when the focus moves to another field.
     static func waitUntilNoOneComposing() -> ComposingCheck {
         var waitingFor: String?
+        var sawReadableField = false
+        var silentSince: Double?
         while true {
             guard let momentNow = TextReader.read(timeout: 0.30, retryOnce: true) else {
-                writeQuietly("⚠ 讀取焦點輸入框逾時或失敗，無法確認是否正在組字。\n", to: STDERR_FILENO)
-                return .cannotTell(app: "")
+                guard sawReadableField else {
+                    writeQuietly("⚠ 讀取焦點輸入框逾時或失敗，無法確認是否正在組字。\n", to: STDERR_FILENO)
+                    return .cannotTell(app: "")
+                }
+                let now = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
+                if silentSince == nil {
+                    silentSince = now
+                    writeQuietly("輸入框暫時沒有回應（程式可能在忙），繼續等，不在這時重開蘋果注音。\n", to: STDERR_FILENO)
+                }
+                if waitingFor == nil, let since = silentSince, now - since >= 5 {
+                    writeQuietly("⚠ 輸入框 5 秒沒有回應，無法確認是否正在組字。\n", to: STDERR_FILENO)
+                    return .cannotTell(app: "")
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+                continue
+            }
+            if silentSince != nil {
+                silentSince = nil
+                writeQuietly("輸入框又有回應了。\n", to: STDERR_FILENO)
             }
             if momentNow.support == .noTextField { return .clear }
             guard momentNow.support == .direct else { return .cannotTell(app: momentNow.appName) }
+            sawReadableField = true
             if !momentNow.isComposing {
                 if let waitingFor { writeQuietly("「\(AppNames.display(waitingFor))」裡的字上出去了，接著重開蘋果注音。\n", to: STDERR_FILENO) }
                 return .clear

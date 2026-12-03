@@ -35,8 +35,19 @@ final class Launcher: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opened by Sparkle right after an update (the old version left this mark in run/, Phase2Files.relaunchedByUpdate):
+    /// start quietly, like a start at login — the person clicked "安裝並重新啟動" and is likely typing again. The mark
+    /// is taken (deleted) whatever its age; an old one (an update that never finished) does not count.
+    static func takeUpdateRelaunchMark(project: String) -> Bool {
+        let path = (project as NSString).appendingPathComponent("run/更新後重開.txt")
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        try? FileManager.default.removeItem(atPath: path)
+        guard let written = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        let age = Date().timeIntervalSince1970 - written
+        return age >= 0 && age < 120
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        handActivationToOwnProcesses()
         let fm = FileManager.default
         let appFolder = Bundle.main.bundleURL.deletingLastPathComponent().path
         let developmentProgram = (appFolder as NSString).appendingPathComponent(".build/release/ZyfixerCapture")
@@ -53,6 +64,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
             tell("Zyfixer.app 檔案不完整，請重新下載或複製。")
             exit(1)
         }
+        let quietAfterUpdate = Self.takeUpdateRelaunchMark(project: project)
+        if !quietAfterUpdate { handActivationToOwnProcesses() }
         for folder in ["run", "logs"] {
             let folderPath = (project as NSString).appendingPathComponent(folder)
             let attrs: [FileAttributeKey: Any]? = (folder == "logs") ? [.posixPermissions: 0o700] : nil
@@ -67,6 +80,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         env["ZYFIXER_APP"] = "1"
         env["ZYFIXER_LAUNCHER_WAITS_FOR_READY"] = "1"
         env["ZYFIXER_APP_BUNDLE"] = Bundle.main.bundlePath
+        if quietAfterUpdate { env["ZYFIXER_START_QUIET"] = "1" }
         if CommandLine.arguments.contains(Self.reopenedFlag) { env["ZYFIXER_REOPENED"] = "1" }
         p.environment = env
         p.terminationHandler = { ended in
