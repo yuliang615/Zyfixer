@@ -48,7 +48,8 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
     case .missing:
         currentRows = nil
     case .rows(let rows):
-        currentRows = rows
+        // rows this write took out itself (dropBlockingRows) come back with the backup
+        currentRows = rows.union(droppedRowKeys(backup: backup))
     case .failed(let why):
         print("讀不出你現在的詞庫（\(why)），比對不出那一次之後拿掉了哪些詞，這次不還原。")
         result("busy", "讀不出現在的詞庫，這次不還原。", backup: newest, writeTime: last.when); return

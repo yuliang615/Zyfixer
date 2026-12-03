@@ -20,6 +20,12 @@ extension LogDrivenTracker {
         public let leftContextTrusted: Bool
         public var leftReadings: [String]? = nil
         public var extendsPrevious = false
+        /// Text already committed to the document left of the composition (at most 15 UTF-16 units); empty when the
+        /// composition starts a sentence after punctuation inside it, or when the document mirror is not trusted.
+        public var documentLeft = ""
+        /// The part of the same composition left of the framed word, cut the way Apple's Zhuyin cut it: one entry per
+        /// segment (the text Apple shows for it and its syllables). Empty when the framed word starts the composition.
+        public var compositionLeft: [(text: String, syllables: [String])] = []
         public var zhuyin: String { cells.flatMap(\.syllables).joined(separator: " ") }
     }
 
@@ -310,11 +316,37 @@ extension LogDrivenTracker {
             guard all.count == fullLeft.count, left.count <= all.count else { return nil }
             return Array(all.suffix(left.count))
         }
-        return .success(FramedWord(text: framed,
-                                   cells: cells.map { FramedWord.Cell(syllables: $0.syllables, original: $0.original, final: $0.final) },
-                                   app: field.mirrorController.fakeDocument.bundleIdentifier,
-                                   leftContext: left, leftContextTrusted: leftTrusted,
-                                   leftReadings: leftReadings))
+        var taken = FramedWord(text: framed,
+                               cells: cells.map { FramedWord.Cell(syllables: $0.syllables, original: $0.original, final: $0.final) },
+                               app: field.mirrorController.fakeDocument.bundleIdentifier,
+                               leftContext: left, leftContextTrusted: leftTrusted,
+                               leftReadings: leftReadings)
+        (taken.documentLeft, taken.compositionLeft) = splitLeft(beforeInComposition: beforeInComposition, field: field)
+        return .success(taken)
+    }
+
+    /// Keeps the composition's own segments apart from the committed text, so the word can later be taught and checked
+    /// inside the composition it was framed in. Apple counts what follows punctuation as a new sentence, so segments after
+    /// the last punctuation inside the composition stand alone. A segment Apple has no full reading for makes the whole
+    /// composition part unusable; it is then left empty and the word is handled with `leftContext` as before.
+    func splitLeft(beforeInComposition: [ZhuyinSyllable], field: FieldState)
+        -> (documentLeft: String, compositionLeft: [(text: String, syllables: [String])]) {
+        let afterPunctuation = beforeInComposition.lastIndex(where: \.isPunctuation)
+        let segments = beforeInComposition[(afterPunctuation.map { $0 + 1 } ?? 0)...]
+        var documentLeft = ""
+        if afterPunctuation == nil, !field.mirrorController.fakeDocumentUntrusted {
+            let before = field.mirrorController.fakeDocLeftBeforeComposition as NSString
+            var start = max(0, before.length - 15)
+            if start > 0, start < before.length, UTF16.isTrailSurrogate(before.character(at: start)) { start += 1 }
+            documentLeft = before.substring(from: start)
+        }
+        var out: [(text: String, syllables: [String])] = []
+        for cell in segments {
+            let syllables = cell.syllables.isEmpty ? [cell.zhuyinText] : cell.syllables
+            guard cell.isRealSyllable, !cell.textVal.isEmpty, !syllables.contains(where: \.isEmpty) else { return (documentLeft, []) }
+            out.append((cell.textVal, syllables))
+        }
+        return (documentLeft, out)
     }
 
     func record(_ originalVal: CapturedSegment) {

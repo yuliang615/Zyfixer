@@ -9,12 +9,21 @@ public struct TeachJob: Codable {
     public let word: String
     public let left: String
     public var leftReadings: [String]? = nil
+    /// When the framed word had part of its own composition on its left: the committed text before that composition
+    /// and the words Apple makes of that composition's part (`appleWords`; the record has Apple's cells, one per
+    /// syllable unless the user picked a longer candidate). The word is then taught inside that composition (see
+    /// `handOverInComposition`) instead of after `left` taken as committed text.
+    public var documentLeft: String? = nil
+    public var compositionLeft: [CompositionSegment]? = nil
 
-    public init(reading: String, word: String, left: String = "", leftReadings: [String]? = nil) {
+    public init(reading: String, word: String, left: String = "", leftReadings: [String]? = nil,
+                documentLeft: String? = nil, compositionLeft: [CompositionSegment]? = nil) {
         self.reading = reading
         self.word = word
         self.left = left
         self.leftReadings = leftReadings
+        self.documentLeft = documentLeft
+        self.compositionLeft = compositionLeft
     }
 }
 
@@ -178,15 +187,139 @@ public func teachWords(_ jobs: [TeachJob], staging stagingArg: String?, reuseHom
             }
             return tried.isEmpty ? "轉不出「\(lastWord)」的注音" : tried.joined(separator: "；")
         }
+        /// Teaches the word the way Apple learns it when the user commits that composition: the segments left of the word
+        /// go into the learning context as Apple's own candidates (`MecabraContextAddCandidate`, not learned again), after
+        /// the committed text before the composition (`giveLeft`, empty = line start), then the word is handed to the
+        /// context wrapper once. Handing it to the environment instead would cut the context again from the document text
+        /// (`adjustEnvironment:4`), which is what turned 更新 into 更｜新 before. Returns the word right before the framed
+        /// word; when Apple has never counted it, that segment is learned once instead of only added (same rule as
+        /// `introduceLastWord`), because "X then word" is not stored after an X without its own count.
+        func handOverInComposition(_ segments: [CompositionSegment], documentLeft: String) -> Result<String, InCompositionFailure> {
+            typealias ContextAdd = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void
+            typealias ContextGetter = @convention(c) (AnyObject, Selector) -> UnsafeMutableRawPointer?
+            typealias Give = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> Void
+            guard let addSymbol = AppleEngineRuntime.mecabraSymbol("MecabraContextAddCandidate") else {
+                return .failure(InCompositionFailure(why: "這台的蘋果引擎沒有 MecabraContextAddCandidate"))
+            }
+            let contextAdd = unsafeBitCast(addSymbol, to: ContextAdd.self)
+            var kept: [AnyObject] = []
+            defer { withExtendedLifetime(kept) {} }
+            func pickedReference(_ text: String) -> UnsafeMutableRawPointer? {
+                let candidate: AnyObject?
+                if let index = engine.visibleCandidates.firstIndex(of: text) {
+                    _ = engine.selectCandidateAt(index)
+                    candidate = confirmedCandidates(of: engine).last
+                } else {
+                    // Typed alone, a segment can come out cut into pieces (ㄅㄨˋ ㄓ ㄉㄠˋ: the window lists only the last
+                    // piece's candidates); Apple's candidates for the whole reading still hold it as one candidate.
+                    candidate = wholeReadingCandidates(of: engine).first { ($0.value(forKey: "surface") as? String) == text }
+                }
+                guard let candidate, let reference = mecabraReference(of: candidate) else { return nil }
+                kept.append(candidate)
+                return reference
+            }
+            giveLeft("")
+            var segmentReferences: [UnsafeMutableRawPointer] = []
+            for segment in segments {
+                let syllables = toneMarkedSyllables(segment.syllables.joined(separator: " "))
+                for syllable in syllables { for character in syllable { _ = engine.feedBopomofo(character == "ˉ" ? " " : String(character)) } }
+                guard let reference = pickedReference(segment.text) else {
+                    let composed = engine.composedText
+                    engine.resetSameInstance()
+                    return .failure(InCompositionFailure(
+                        why: "照「\(syllables.joined(separator: " "))」打，蘋果打出「\(composed)」，選字視窗裡沒有「\(segment.text)」"))
+                }
+                segmentReferences.append(reference)
+                engine.resetSameInstance()
+            }
+            let lastSegment = segments[segments.count - 1], lastReference = segmentReferences[segmentReferences.count - 1]
+            let candidateWordBefore = lastWordOfCandidate(Unmanaged<AnyObject>.fromOpaque(lastReference).takeUnretainedValue())
+                .flatMap { $0.isEmpty ? nil : $0 } ?? lastSegment.text
+            var wordBefore = candidateWordBefore
+            var unknownBefore = false
+            if let m = mecabra.map({ UnsafeMutableRawPointer($0) }) {
+                wordBefore = languageModelLastWord(of: candidateWordBefore, mecabra: m)
+                let token = languageModelToken(of: wordBefore, mecabra: m)
+                unknownBefore = token == 0 || usageCount(ofTokens: [token], mecabra: m) <= 0
+            }
+            // The one-time count goes to the word Apple's model files the segment under. When that is only its ending
+            // (全世界 is filed under 世界), the ending is typed alone: committing 全世界 itself also counted 全 and turned
+            // ㄑㄩㄢˊ ㄩˋ into 全域 on an empty home (2026-12-03), which the old way (世界 alone) never did.
+            var countOnce: UnsafeMutableRawPointer? = nil
+            if unknownBefore {
+                if wordBefore == lastSegment.text, candidateWordCount(lastReference) == 1 {
+                    countOnce = lastReference
+                } else if lastSegment.text.hasSuffix(wordBefore), lastSegment.text.count == lastSegment.syllables.count {
+                    let tail = toneMarkedSyllables(lastSegment.syllables.suffix(wordBefore.count).joined(separator: " "))
+                    for syllable in tail { for character in syllable { _ = engine.feedBopomofo(character == "ˉ" ? " " : String(character)) } }
+                    if let own = pickedReference(wordBefore), candidateWordCount(own) == 1 { countOnce = own }
+                    engine.resetSameInstance()
+                }
+            }
+            typeTheReading()
+            guard let wordReference = pickedReference(word) else {
+                let composed = engine.composedText
+                engine.resetSameInstance()
+                return .failure(InCompositionFailure(why: "「\(word)」不在選字視窗挑得到的那些字裡（蘋果打出的是「\(composed)」）"))
+            }
+            guard candidateWordCount(wordReference) == 1 else {
+                engine.resetSameInstance()
+                return .failure(InCompositionFailure(why: "蘋果給的「\(word)」是 \(candidateWordCount(wordReference)) 個詞拼起來的"))
+            }
+            giveLeft(documentLeft)
+            let wrapperSelector = NSSelectorFromString("mecabraContextWrapper"), contextSelector = NSSelectorFromString("mecabraContext")
+            let giveSelector = NSSelectorFromString("completelyCommitInlineCandidate:")
+            guard let environment = (engine.rawEngineObject as AnyObject).perform(NSSelectorFromString("mecabraEnvironment"))?
+                    .takeUnretainedValue() as AnyObject?,
+                  let wrapper = environment.perform(wrapperSelector)?.takeUnretainedValue() as AnyObject?,
+                  let contextImp = appleMethod(wrapper, contextSelector),
+                  let context = unsafeBitCast(contextImp, to: ContextGetter.self)(wrapper, contextSelector),
+                  let giveImp = appleMethod(wrapper, giveSelector) else {
+                engine.resetSameInstance()
+                return .failure(InCompositionFailure(why: "拿不到蘋果學習用的前後文"))
+            }
+            func commit(_ reference: UnsafeMutableRawPointer) { unsafeBitCast(giveImp, to: Give.self)(wrapper, giveSelector, reference) }
+            for (index, reference) in segmentReferences.enumerated() {
+                guard index == segmentReferences.count - 1, unknownBefore else { contextAdd(context, reference); continue }
+                if let countOnce {
+                    commit(countOnce)
+                    introduced = wordBefore
+                    notes.append("已補記前文詞「\(wordBefore)」")
+                } else {
+                    notes.append("前文詞「\(wordBefore)」無法補記（單獨打挑不出只有一個詞的「\(wordBefore)」）")
+                    contextAdd(context, reference)
+                }
+            }
+            let sentenceBefore = sentenceCount(after: wordBefore)
+            commit(wordReference)
+            handed += 1
+            if sentenceCount(after: wordBefore) <= sentenceBefore {
+                notes.append("「\(wordBefore)」接「\(word)」學習次數未增加")
+            }
+            engine.resetSameInstance()
+            return .success(wordBefore)
+        }
         func sentenceCount(after wordBefore: String?) -> Float {
             guard let m = mecabra.map({ UnsafeMutableRawPointer($0) }) else { return 0 }
             let first: UInt32 = wordBefore.map { languageModelToken(of: $0, mecabra: m) } ?? 1
             return usageCount(ofTokens: [first, languageModelToken(of: word, mecabra: m)], mecabra: m)
         }
 
-        let lastWord = left.isEmpty ? nil : leftPieces(of: left).last.flatMap { lastWordOfCandidate($0) }.flatMap { $0.isEmpty ? nil : $0 }
-        let beforeSpaces = lastWord?.unicodeScalars.last.map { CharacterSet.whitespaces.contains($0) } ?? false
-        if let times {
+        var inComposition: String? = nil
+        if times == nil, let segments = job.compositionLeft, !segments.isEmpty {
+            switch handOverInComposition(segments, documentLeft: job.documentLeft ?? "") {
+            case .success(let wordBefore):
+                inComposition = wordBefore
+            case .failure(let failure):
+                notes.append("沒能照同一段組字教（\(failure.why)），改照游標左邊的字教")
+            }
+        }
+        let lastWord = inComposition
+            ?? (left.isEmpty ? nil : leftPieces(of: left).last.flatMap { lastWordOfCandidate($0) }.flatMap { $0.isEmpty ? nil : $0 })
+        let beforeSpaces = inComposition == nil && (lastWord?.unicodeScalars.last.map { CharacterSet.whitespaces.contains($0) } ?? false)
+        if inComposition != nil {
+            // taught above, inside the composition
+        } else if let times {
             while handed < times, handOver(after: handed == 0 || !restAtLineStart ? left : "") {}
         } else if beforeSpaces {
             notes.append("前文結尾為空白，直接學習一次")
@@ -249,6 +382,44 @@ public func teachWords(_ jobs: [TeachJob], staging stagingArg: String?, reuseHom
 }
 
 public func shownLeft(_ text: String) -> String { text.replacingOccurrences(of: "\n", with: "↵") }
+
+struct InCompositionFailure: Error { let why: String }
+
+func confirmedCandidates(of engine: ZhuyinEngineBridge) -> [AnyObject] {
+    let selector = NSSelectorFromString("confirmedCandidates")
+    let object = engine.rawEngineObject
+    guard object.responds(to: selector) else { return [] }
+    return object.perform(selector)?.takeUnretainedValue() as? [AnyObject] ?? []
+}
+
+/// Apple's candidates for everything typed so far, the whole composition first.
+func wholeReadingCandidates(of engine: ZhuyinEngineBridge) -> [AnyObject] {
+    let object = engine.rawEngineObject
+    let buffer = object.value(forKey: "inputBuffer")
+    let length = (buffer as? NSString)?.length ?? (buffer as? NSAttributedString)?.length ?? 0
+    typealias Aggregate = @convention(c) (AnyObject, Selector, NSRange, UInt) -> AnyObject?
+    let selector = NSSelectorFromString("aggregateCandidatesForReadingAtRange:withCandidatesCapacity:")
+    guard length > 0, let imp = appleMethod(object, selector) else { return [] }
+    return unsafeBitCast(imp, to: Aggregate.self)(object, selector, NSRange(location: 0, length: length), 50) as? [AnyObject] ?? []
+}
+
+/// The word Apple's language model files `text` under when something follows it: `text` itself when the model has a
+/// token for it, otherwise its longest ending that has one. Measured 2026-12-03 on copies: after the dictionary words
+/// 最新、全世界、便利商店、注音符號 (no token of their own) Apple stored [新,W]、[世界,W]、[商店,W]、[符號,W].
+func languageModelLastWord(of text: String, mecabra: UnsafeMutableRawPointer) -> String {
+    for start in text.indices {
+        let ending = String(text[start...])
+        if languageModelToken(of: ending, mecabra: mecabra) != 0 { return ending }
+    }
+    return text
+}
+
+func mecabraReference(of candidate: AnyObject) -> UnsafeMutableRawPointer? {
+    typealias Reference = @convention(c) (AnyObject, Selector) -> UnsafeMutableRawPointer?
+    let selector = NSSelectorFromString("mecabraCandidate")
+    guard let imp = appleMethod(candidate, selector) else { return nil }
+    return unsafeBitCast(imp, to: Reference.self)(candidate, selector)
+}
 
 let newWordOwnCountTarget: Float = 5
 
@@ -322,6 +493,9 @@ struct ComposeQuestion: Codable {
     let keys: String
     let left: String
     var word: String? = nil
+    /// Keys of the part of the same composition left of the word: typed first, in the same composition, the way the
+    /// user typed the sentence. `left` is then the committed text before that composition.
+    var keysBefore: String? = nil
 }
 
 public func composeEach(questionsFile: String, home: String) {
@@ -345,7 +519,8 @@ public func composeEach(questionsFile: String, home: String) {
             unsafeBitCast(wait, to: Wait.self)(unsafeBitCast(imp, to: Getter.self)(engine.rawEngineObject, engineSelector))
         }
         if !question.left.isEmpty { _ = engine.setSurroundingText(left: question.left, right: "", contextActionCode: 1) }
-        for token in question.keys.split(separator: " ").map(String.init) {
+        let keys = [question.keysBefore, question.keys].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        for token in keys.split(separator: " ").map(String.init) {
             if token == "space" { _ = engine.feedBopomofo(" ") }
             else if let zhuyin = Keys.charToBopomofo[token] { _ = engine.feedBopomofo(zhuyin) }
             else { _ = engine.feedPunctuation(token) }

@@ -153,6 +153,23 @@ public func lastWordOfCandidate(_ candidate: AnyObject) -> String? {
     return String(decoding: utf16.suffix(length), as: UTF16.self)
 }
 
+/// The words of a Mecabra candidate in order, cut where Apple's word lengths say; nil when Apple gives no usable cut.
+public func candidateWords(_ reference: UnsafeMutableRawPointer) -> [String]? {
+    guard let surfaceOf = AppleLM.surface, let wordCount = AppleLM.wordCount, let wordLength = AppleLM.wordLength,
+          let surface = surfaceOf(reference)?.takeUnretainedValue() as String? else { return nil }
+    let count = wordCount(reference)
+    guard count > 0 else { return nil }
+    let utf16 = Array(surface.utf16)
+    var words: [String] = [], at = 0
+    for index in 0..<count {
+        let length = wordLength(reference, index)
+        guard length > 0, at + length <= utf16.count else { return nil }
+        words.append(String(decoding: utf16[at..<(at + length)], as: UTF16.self))
+        at += length
+    }
+    return at == utf16.count ? words : nil
+}
+
 public func candidateWordCount(_ reference: UnsafeMutableRawPointer) -> Int {
     AppleLM.wordCount?(reference) ?? 0
 }

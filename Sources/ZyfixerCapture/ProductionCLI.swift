@@ -43,6 +43,11 @@ public enum ZyfixerProductionCLI {
                        restAtLineStart: !args.contains("--teach-all-in-sentence"), headers: true, reportResults: true)
             exit(0)
         }
+        if let i = args.firstIndex(of: "--split-composition-left"), i + 1 < args.count, !arg("--staging", "").isEmpty {
+            guard let jobs = readTeachJobs(args[i + 1]) else { print("讀不出要切的前文（\(args[i + 1])）"); exit(1) }
+            splitCompositionLeft(jobs, home: arg("--staging", ""))
+            exit(0)
+        }
         if args.contains("--remove-words") {
             let realRunDir = (projectDir as NSString).appendingPathComponent("run")
             if args.contains("--run-dir"),

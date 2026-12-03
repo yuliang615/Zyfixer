@@ -10,6 +10,9 @@ public struct PendingWord {
     public let leftContext: String
     public let leftTrusted: Bool
     public var leftReadings: [String]? = nil
+    /// Set only when the framed word had part of its own composition on its left (see `CompositionSegment`).
+    public var documentLeft: String? = nil
+    public var compositionLeft: [CompositionSegment]? = nil
     public let date: Date?
     public var usedLeft: String { leftTrusted ? leftContext : "" }
     public var key: String { time + "\u{1}" + word }
@@ -252,6 +255,29 @@ public func readPendingWords(runDir: String) -> [PendingWord] {
 }
 
 public let framedRecordReplacesKey = "取代前一次框的"
+public let framedRecordDocumentLeftKey = "已上字左邊"
+public let framedRecordCompositionLeftKey = "組字內前文"
+
+/// One segment of the composition left of a framed word, as Apple's Zhuyin cut it: the text it showed and its syllables.
+public struct CompositionSegment: Codable, Equatable {
+    public let text: String
+    public let syllables: [String]
+    public init(text: String, syllables: [String]) {
+        self.text = text
+        self.syllables = syllables
+    }
+}
+
+func compositionLeft(from o: [String: Any]) -> [CompositionSegment]? {
+    guard let list = o[framedRecordCompositionLeftKey] as? [[String: Any]], !list.isEmpty else { return nil }
+    var out: [CompositionSegment] = []
+    for item in list {
+        guard let text = item["字"] as? String, let syllables = item["注音"] as? [String], !text.isEmpty, !syllables.isEmpty,
+              !syllables.contains(where: \.isEmpty) else { return nil }
+        out.append(CompositionSegment(text: text, syllables: syllables))
+    }
+    return out
+}
 
 public func pendingWord(from o: [String: Any]) -> PendingWord? {
     guard let t = o["時間"] as? String, let w = o["詞"] as? String,
@@ -261,6 +287,10 @@ public func pendingWord(from o: [String: Any]) -> PendingWord? {
                            leftContext: left, leftTrusted: (o["那一段前文可不可信"] as? Bool) ?? false,
                            date: parseISO8601(t))
     if let readings = o["左邊讀音"] as? [String], readings.count == left.count { word.leftReadings = readings }
+    if let segments = compositionLeft(from: o) {
+        word.compositionLeft = segments
+        word.documentLeft = (o[framedRecordDocumentLeftKey] as? String) ?? ""
+    }
     return word
 }
 

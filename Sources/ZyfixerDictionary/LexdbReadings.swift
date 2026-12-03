@@ -237,3 +237,66 @@ func lexiconRows(_ lexicon: String) -> [LexiconRow]? {
     guard step == SQLITE_DONE else { return nil }
     return rows
 }
+
+/// Rows Apple learned by itself for a stretch of the composition that ends with the framed word but holds other characters
+/// where the word is: same reading as "the last words before the word + the word", same characters for those words,
+/// different ones for the word. `segments` are Apple's words (`appleWords`), not the tracker's cells, so only cuts at word
+/// boundaries are tried and a row that starts inside a word (新街口 after 更新, or the word's homophone on its own, like
+/// 街口) is never matched. Rows Zyfixer wrote are kept.
+/// Measured 2026-12-03 on copies of the user's data: while Apple's row 更新街口 (ㄍㄥˉㄒㄧㄣˉㄐㄧㄝˉㄎㄡˇ) was there, typing those
+/// four syllables gave 更新街口 whatever was taught ([<s> 更新 接口] up to 10, [接口] up to 20); without it one teaching was enough.
+func rowsBlocking(_ word: String, syllables: [String], after segments: [CompositionSegment], in rows: [LexiconRow],
+                  keep: Set<String>) -> [LexiconRow] {
+    let wordReading = syllables.joined()
+    let tails = segments.indices.map { start -> (text: String, reading: String) in
+        let tail = segments[start...]
+        return (tail.map(\.text).joined(), tail.flatMap { toneMarkedSyllables($0.syllables.joined(separator: " ")) }.joined())
+    }
+    return rows.filter { row in
+        guard !keep.contains(lexiconRowID(reading: row.reading, surface: row.surface)) else { return false }
+        return tails.contains { tail in
+            row.reading == tail.reading + wordReading && row.surface.hasPrefix(tail.text)
+                && String(row.surface.dropFirst(tail.text.count)) != word
+        }
+    }
+}
+
+let droppedRowsFile = "寫詞時拿掉的詞庫列.json"
+
+/// Takes the rows `rowsBlocking` finds out of the copy about to be swapped in, and notes them next to the backup so that
+/// undoing this write puts them back (undo otherwise keeps out every row missing from the current lexicon). The note is
+/// written first; when it cannot be written nothing is taken out, so an undo never loses a row.
+func dropBlockingRows(jobs: [Job], leftWords: [[CompositionSegment]?], lexicon: String, backup: String, runDir: String) {
+    guard leftWords.contains(where: { !($0 ?? []).isEmpty }), let rows = lexiconRows(lexicon) else { return }
+    let keep = zyfixerWrittenRowKeys(runDir: runDir)
+    var found: [(word: String, row: LexiconRow)] = []
+    for (job, words) in zip(jobs, leftWords) {
+        guard let segments = words, !segments.isEmpty else { continue }
+        for row in rowsBlocking(job.word.word, syllables: toneMarkedSyllables(job.word.reading), after: segments, in: rows, keep: keep)
+        where !found.contains(where: { $0.row.reading == row.reading && $0.row.surface == row.surface }) {
+            found.append((job.word.word, row))
+        }
+    }
+    guard !found.isEmpty else { return }
+    let list = found.map { ["讀音": $0.row.reading, "字": $0.row.surface] }
+    guard let data = try? JSONSerialization.data(withJSONObject: list),
+          FileManager.default.createFile(atPath: (backup as NSString).appendingPathComponent(droppedRowsFile), contents: data) else {
+        print("  記不下要拿掉哪幾列（備份資料夾 \(backup) 寫不進去），這次不拿掉蘋果自己記的列："
+              + found.map { "「\($0.row.surface)」" }.joined(separator: "、"))
+        return
+    }
+    for (word, row) in found where removeLearnedRows(lexicon: lexicon, reading: [row.reading], word: row.surface) > 0 {
+        print("  「\(word)」：拿掉蘋果自己記的「\(row.surface)」那一列（讀音跟你框選的那一段一樣，框的位置卻是別的字；"
+              + "留著它，同一段打起來永遠是它）")
+    }
+}
+
+/// Lexicon keys (as `lexiconRowKeys` builds them) of the rows the write that made `backup` took out itself.
+func droppedRowKeys(backup: String) -> Set<Data> {
+    guard let data = FileManager.default.contents(atPath: (backup as NSString).appendingPathComponent(droppedRowsFile)),
+          let list = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] else { return [] }
+    return Set(list.compactMap { item -> Data? in
+        guard let reading = item["讀音"], let surface = item["字"] else { return nil }
+        return Data(UserDictionaryStore.utf16Bytes(reading)) + Data([0xFF, 0xFF, 0xFF, 0xFF]) + Data(UserDictionaryStore.utf16Bytes(surface))
+    })
+}

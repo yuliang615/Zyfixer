@@ -86,7 +86,25 @@ func planWrite(_ pending: [Word])
 
 func leftOf(_ job: Job) -> String { job.word.leftTrusted ? job.word.leftContext : "" }
 
-func prepareRound(jobs: [Job], home: String, realLex: String, realLM: String) -> Prepared? {
+/// The part of the framed word's own composition on its left, as Apple cut it (nil when the word started the composition
+/// or the record is older than this field).
+func compositionLeft(of job: Job) -> [CompositionSegment]? { job.word.compositionLeft.flatMap { $0.isEmpty ? nil : $0 } }
+
+/// The question asked after writing, typed the way the user typed the sentence: with part of the composition on the
+/// word's left, that part and the word in one composition after the committed text; otherwise the word after `leftOf`.
+func question(for job: Job) -> ComposeQuestion {
+    if let segments = compositionLeft(of: job),
+       let keysBefore = Keys.typingKeys(forReading: segments.flatMap(\.syllables).joined(separator: " ")) {
+        return ComposeQuestion(keys: job.keys, left: job.word.documentLeft ?? "", word: job.word.word, keysBefore: keysBefore)
+    }
+    return ComposeQuestion(keys: job.keys, left: leftOf(job), word: job.word.word)
+}
+
+/// What a fully taught word gives for `question(for:)`: the composition's left part followed by the word.
+func expectedAnswer(for job: Job) -> String { (question(for: job).keysBefore != nil ? textBefore(job) : "") + job.word.word }
+func textBefore(_ job: Job) -> String { compositionLeft(of: job)?.map(\.text).joined() ?? "" }
+
+func prepareRound(jobs: [Job], home: String, realLex: String, realLM: String, runDir: String) -> Prepared? {
     let fm = FileManager.default
     let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
         .replacingOccurrences(of: "-", with: "")
@@ -114,10 +132,17 @@ func prepareRound(jobs: [Job], home: String, realLex: String, realLM: String) ->
         print("從備份複製不出副本（\(error.localizedDescription)）。")
         return nil
     }
-    let teachJobs = jobs.map { job in
+    var teachJobs = jobs.map { job in
         TeachJob(reading: job.word.reading, word: job.word.word, left: leftOf(job),
-                 leftReadings: job.word.leftTrusted ? job.word.leftReadings : nil)
+                 leftReadings: job.word.leftTrusted ? job.word.leftReadings : nil,
+                 documentLeft: compositionLeft(of: job) == nil ? nil : (job.word.documentLeft ?? ""),
+                 compositionLeft: compositionLeft(of: job))
     }
+    for (index, words) in appleWordsOnCopy(jobs: teachJobs, backup: backup, realLex: realLex, realLM: realLM) {
+        teachJobs[index].compositionLeft = words
+    }
+    dropBlockingRows(jobs: jobs, leftWords: teachJobs.map(\.compositionLeft),
+                     lexicon: made.staging + "/" + UserDictionaryStore.lexiconInHome, backup: backup, runDir: runDir)
     func writeJobs() -> Bool {
         guard let data = try? JSONEncoder().encode(teachJobs) else { return false }
         return fm.createFile(atPath: made.jobsFile, contents: data)
@@ -157,7 +182,7 @@ func prepareRound(jobs: [Job], home: String, realLex: String, realLM: String) ->
                                 lex: made.staging + "/" + UserDictionaryStore.lexiconInHome,
                                 lm: made.staging + "/" + UserDictionaryStore.modelInCopy)) ?? ""
     if !made.asked.isEmpty,
-       let data = try? JSONEncoder().encode(jobs.map { ComposeQuestion(keys: $0.keys, left: leftOf($0), word: $0.word.word) }),
+       let data = try? JSONEncoder().encode(jobs.map(question(for:))),
        fm.createFile(atPath: made.questionsFile, contents: data) {
         made.question = BackgroundRun(["--compose-each", made.questionsFile, "--home", made.asked])
     }
@@ -191,7 +216,7 @@ func prepareUntilSwap(jobs: [Job], alsoDone: [(word: Word, job: Int)], skipped: 
     var round = 0
     while true {
         round += 1
-        guard let made = prepareRound(jobs: jobs, home: home, realLex: realLex, realLM: realLM) else { return .ended(.stopped) }
+        guard let made = prepareRound(jobs: jobs, home: home, realLex: realLex, realLM: realLM, runDir: runDir) else { return .ended(.stopped) }
         if made.taught.isEmpty {
             print("\n一個都沒寫進副本的詞庫，略過換檔。")
             markPendingWordsNotWritten(runDir: runDir, skipped: skipped)
@@ -304,15 +329,17 @@ func recordAndReport(_ p: Prepared, jobs: [Job], alsoDone: [(word: Word, job: In
         }
         var out: [(Job, String)] = []
         for (i, (job, got)) in zip(jobs, got).enumerated() {
-            let left = leftOf(job)
-            var line = "「\(job.word.word)」：在你框選的那一句（\(left.isEmpty ? "游標左邊沒有字" : "游標左邊是「\(shownLeft(left))」")）蘋果打出「\(got)」"
-            if got != job.word.word {
+            let asked = question(for: job)
+            let left = asked.keysBefore != nil ? asked.left + textBefore(job) : leftOf(job)
+            let howTyped = asked.keysBefore != nil ? "，同一段組字裡打" : ""
+            var line = "「\(job.word.word)」：在你框選的那一句（\(left.isEmpty ? "游標左邊沒有字" : "游標左邊是「\(shownLeft(left))」")\(howTyped)）蘋果打出「\(got)」"
+            if got != expectedAnswer(for: job) {
                 switch place[i] {
                 case .some(let n) where n > 0: line += "，「\(job.word.word)」在選字視窗第 \(n) 個，挑得到"
                 case .some: line += "，「\(job.word.word)」不在這一句的選字視窗裡（詞庫紀錄已經寫了）"
                 case .none: line += "，「\(job.word.word)」寫在詞庫裡（這一句沒有問到它在選字視窗第幾個）"
                 }
-                if jobs.contains(where: { $0.keys == job.keys && $0.word.word == got }) { line += "（\(got)是同一批後來框的詞）" }
+                if jobs.contains(where: { $0.keys == job.keys && $0.word.word != job.word.word && expectedAnswer(for: $0) == got }) { line += "（\(got)是同一批後來框的詞）" }
             }
             out.append((job, got))
             print(line)
@@ -358,7 +385,7 @@ func recordAndReport(_ p: Prepared, jobs: [Job], alsoDone: [(word: Word, job: In
     for i in notTaught {
         print("  「\(jobs[i].word.word)」這一次沒寫進副本的詞庫（原因寫在上面），留著下次再寫。")
     }
-    for (job, got) in results where got != job.word.word {
+    for (job, got) in results where got != expectedAnswer(for: job) {
         guard let i = jobs.firstIndex(where: { $0.keys == job.keys && $0.word.word == job.word.word }), p.taught.contains(i) else { continue }
         print("  「\(job.word.word)」在你框選的那一句，蘋果的第一個是「\(got)」，「\(job.word.word)」在選字視窗裡（位置寫在上面）")
     }

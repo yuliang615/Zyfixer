@@ -232,6 +232,10 @@ extension LogCollector {
             "那一段前文可不可信": word.leftContextTrusted,
         ]
         if let readings = word.leftReadings, readings.count == word.leftContext.count { record["左邊讀音"] = readings }
+        if !word.compositionLeft.isEmpty {
+            record[framedRecordDocumentLeftKey] = word.documentLeft
+            record[framedRecordCompositionLeftKey] = word.compositionLeft.map { ["字": $0.text, "注音": $0.syllables] }
+        }
         if word.extendsPrevious, let previous = lastFramedRecordKey { record[framedRecordReplacesKey] = previous }
         if !unsavedFramedRecords.isEmpty || !appendFramedRecord(record, runDir: runDir) {
             let why = String(cString: strerror(errno))
