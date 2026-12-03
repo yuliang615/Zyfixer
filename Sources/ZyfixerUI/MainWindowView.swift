@@ -91,7 +91,7 @@ struct MainWindowView: View {
 
             Spacer(minLength: 12)
 
-            if selection != .howTo {
+            if selection != .howTo && !showsCenteredHowTo {
                 howToToolbarButton
             }
         }
@@ -102,7 +102,7 @@ struct MainWindowView: View {
 
     @ViewBuilder private var detail: some View {
         switch selection {
-        case .written: HistoryPane(model: model)
+        case .written: HistoryPane(model: model, onOpenHowTo: { navigate(to: .howTo) })
         case .howTo:
             HowToPane(
                 model: model,
@@ -113,6 +113,11 @@ struct MainWindowView: View {
         case .settings: SettingsPane(model: model)
         case .about: AboutPane()
         }
+    }
+
+    // With no added words the How-To entry moves from the top bar to the middle of the empty list.
+    private var showsCenteredHowTo: Bool {
+        selection == .written && model.history.isEmpty
     }
 
     private var howToToolbarButton: some View {
@@ -558,15 +563,25 @@ struct PaneBigCountNumber: View {
     }
 }
 
-struct PaneEmptyStateView: View {
+struct PaneEmptyStateView<Action: View>: View {
     let message: String
+    @ViewBuilder var action: Action
 
     var body: some View {
         Spacer()
-        Text(message)
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(.secondary)
+        VStack(spacing: 14) {
+            Text(message)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.secondary)
+            action
+        }
         Spacer()
+    }
+}
+
+extension PaneEmptyStateView where Action == EmptyView {
+    init(message: String) {
+        self.init(message: message) { EmptyView() }
     }
 }
 
