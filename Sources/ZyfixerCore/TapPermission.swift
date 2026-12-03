@@ -14,6 +14,12 @@ public enum TapPermission {
     /// Zyfixer needs both kinds of tap: one that can hold keys (framing) and one that only listens (composing sync).
     /// On 27.3 "Choose Apps" with an app in its list, the holding tap can still be created while the listening one
     /// cannot (measured 12/02), and keys in other apps are not caught — so both must be creatable.
+    ///
+    /// This, not AXIsProcessTrusted(), is the test of whether access is granted. AXIsProcessTrusted() answers from a
+    /// per-process cache that is refreshed only when the system posts its accessibility-changed notification. On a
+    /// clean 27.2.1 the first switch-on (the one that asks for a password) posts that notification about 0.2 s before
+    /// the new value is written and posts nothing afterwards, so the cache stays "denied" until the switch is flipped
+    /// again (measured 12/03: 2 min 19 s stuck). The window server checks every tap creation against the live value.
     public static func canInstallTaps() -> Bool {
         for options in [CGEventTapOptions.defaultTap, .listenOnly] {
             guard let probe = CGEvent.tapCreate(
@@ -24,6 +30,38 @@ public enum TapPermission {
             CFMachPortInvalidate(probe)
         }
         return true
+    }
+
+    private static let probeLock = NSLock()
+    private static var lastProbe: (at: Date, works: Bool)?
+
+    /// For callers that ask often (menu bar refreshes, the wait-while-composing loop): reuses an answer for up to
+    /// checkInterval, the pace the capture process already probes at.
+    public static func canInstallTapsRecently() -> Bool {
+        probeLock.lock()
+        defer { probeLock.unlock() }
+        if let last = lastProbe, Date().timeIntervalSince(last.at) < checkInterval { return last.works }
+        let works = canInstallTaps()
+        lastProbe = (Date(), works)
+        return works
+    }
+
+    public struct AccessState: Equatable {
+        public let granted: Bool
+        public let limitedToChosenApps: Bool
+
+        public init(granted: Bool, limitedToChosenApps: Bool) {
+            self.granted = granted
+            self.limitedToChosenApps = limitedToChosenApps
+        }
+    }
+
+    /// Granted means working taps and the capture side not reporting its own taps lost. AXIsProcessTrusted() is read
+    /// only when that fails, to tell 27.3 "Choose Apps" (trusted, taps fail) from no access at all; a stale "denied"
+    /// there can only hide the Choose Apps hint, never hold back a working grant.
+    public static func accessState(tapsWork: Bool, paused: Bool, trusted: () -> Bool) -> AccessState {
+        let ok = tapsWork && !paused
+        return AccessState(granted: ok, limitedToChosenApps: !ok && trusted())
     }
 
     public static var paused: Bool {

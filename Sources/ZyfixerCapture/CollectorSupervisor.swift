@@ -20,7 +20,7 @@ enum CollectorSupervisor {
     static func run(runDir: String, logDir: String, pidPath: String) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        guard AXIsProcessTrusted() else {
+        guard TapPermission.canInstallTaps() else {
             writeQuietly("缺少輔助使用權限，請到「系統設定 → 隱私權與安全性 → 輔助使用」開啟「\(permissionHolder)」。\n", to: STDERR_FILENO)
             exit(2)
         }

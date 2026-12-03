@@ -924,7 +924,7 @@ private final class LoopWakeSignal {
 
 func composingAnswer(runDir: String? = nil) -> String {
     if let runDir, collectorReportsComposing(runDir: runDir) { return "有" }
-    guard AXIsProcessTrusted() else { return "問不出來（沒有輔助使用權限）" }
+    guard TapPermission.canInstallTapsRecently() else { return "問不出來（沒有輔助使用權限）" }
     guard let now = TextReader.read(timeout: 0.3, retryOnce: true) else { return "問不出來" }
     return now.isComposing ? "有" : "沒有"
 }

@@ -429,7 +429,7 @@ func checkWithKeysHeld(runDir: String) -> HeldCheck {
 
 public func composingNow(runDir: String) -> Bool {
     if collectorReportsComposing(runDir: runDir) { return true }
-    guard AXIsProcessTrusted() else { return false }
+    guard TapPermission.canInstallTapsRecently() else { return false }
     guard let snap = TextReader.read(timeout: 0.3, retryOnce: true) else {
         writeQuietly("⚠ 無法讀取輸入框狀態（逾時或失敗），保守視為仍在組字中。\n", to: STDERR_FILENO)
         return true

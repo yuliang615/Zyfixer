@@ -17,7 +17,7 @@ struct MenuData {
 
 func collectMenuData(runDir: String, includeFullMenu: Bool) -> MenuData {
     var menuData = MenuData(
-        hasAccessibilityPermission: AXIsProcessTrusted() && !TapPermission.paused,
+        hasAccessibilityPermission: !TapPermission.paused && TapPermission.canInstallTapsRecently(),
         currentVal: Date())
 
     menuData.pendingWordCount = groupPendingWords(readPendingWords(runDir: runDir)).count

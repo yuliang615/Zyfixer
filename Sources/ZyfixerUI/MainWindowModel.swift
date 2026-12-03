@@ -57,6 +57,7 @@ final class MainWindowModel: ObservableObject {
     private var fileWatches: [String: (inode: UInt64, source: DispatchSourceFileSystemObject)] = [:]
     private var phase2Watch: DispatchSourceProcess?
     private var statusNotificationObserver: NSObjectProtocol?
+    private var accessChangeObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private let practiceIOQueue = DispatchQueue(label: "zyfixer.practice.io", qos: .utility)
     private var lastFullRefreshSignature = ""
     private static let isoFormatter = ISO8601DateFormatter()
@@ -101,6 +102,7 @@ final class MainWindowModel: ObservableObject {
         if let obs = statusNotificationObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
         }
+        accessChangeObservers.forEach { $0.0.removeObserver($0.1) }
     }
 
     private func path(_ name: String) -> String { (runDir as NSString).appendingPathComponent(name) }
@@ -201,13 +203,13 @@ final class MainWindowModel: ObservableObject {
 
         let pretendMissing = preview?.missingPermissions ?? []
         var missing = 0
-        // On 27.3 "Choose Apps" leaves AXIsProcessTrusted() true while the taps Zyfixer needs cannot all be created
-        // (measured 12/02), so working taps are what count as granted. The capture side reports its own taps failing
-        // through TapPermission.paused, which lands on the same fix text.
-        let trusted = AXIsProcessTrusted()
-        let tapsWork = trusted && tapProbe()
-        accessibility = tapsWork && !TapPermission.paused && !pretendMissing.contains("輔助使用")
-        accessibilityLimitedToChosenApps = trusted && (!tapsWork || TapPermission.paused) && !pretendMissing.contains("輔助使用")
+        // Working taps are what count as granted (see TapPermission.canInstallTaps for why AXIsProcessTrusted() can
+        // stay "denied" after the switch is on). The capture side reports its own taps failing through
+        // TapPermission.paused, which lands on the same fix text as 27.3 "Choose Apps".
+        let access = TapPermission.accessState(tapsWork: tapProbe(), paused: TapPermission.paused,
+                                               trusted: { AXIsProcessTrusted() })
+        accessibility = access.granted && !pretendMissing.contains("輔助使用")
+        accessibilityLimitedToChosenApps = access.limitedToChosenApps && !pretendMissing.contains("輔助使用")
         if !accessibility { missing += 1 }
         switch pretendMissing.contains("注音詞庫資料夾") ? .missing : SystemPermissions.learningDataAccess() {
         case .granted: diskAccess = .granted
@@ -713,6 +715,18 @@ final class MainWindowModel: ObservableObject {
             rewatchFiles()
         }
         TapPermission.observe(queue: .main) { [weak self] _ in self?.refresh() }
+        // The system posts this when any app's accessibility switch changes; coming back from System Settings
+        // activates the window. Both look again at once instead of waiting for the next missing-permission check.
+        let recheck: (Notification) -> Void = { [weak self] _ in
+            self?.lastTapProbe = nil
+            self?.refresh()
+        }
+        let distributed = DistributedNotificationCenter.default()
+        accessChangeObservers.append((distributed, distributed.addObserver(
+            forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main, using: recheck)))
+        let local = NotificationCenter.default
+        accessChangeObservers.append((local, local.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: recheck)))
         let watchedRunDir = runDir
         statusNotificationObserver = DistributedNotificationCenter.default().addObserver(
             forName: IPCStore.statusChangedNotification, object: nil, queue: .main

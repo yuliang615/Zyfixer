@@ -149,9 +149,13 @@ enum Phase2App {
     }
 
     private static func permissionMissing(prompt: Bool) -> Bool {
-        let accessibility = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary)
+        let tapsWork = TapPermission.canInstallTaps()
+        if !tapsWork && prompt {
+            // Only asks the system to list Zyfixer and show its prompt; the answer is not used (see canInstallTaps).
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        }
         if case .missing = SystemPermissions.learningDataAccess() { return true }
-        return !accessibility || !TapPermission.canInstallTaps()
+        return !tapsWork
     }
 
     private static func closeWindow(runDir: String) {

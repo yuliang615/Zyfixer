@@ -165,7 +165,7 @@ public enum ZyfixerProductionCLI {
             writeQuietly("沒有開始抓字：請透過 Zyfixer.app 開啟，或加上 --zhuyin-source log（--注音來源 照紀錄）。\n", to: STDERR_FILENO)
             exit(2)
         }
-        guard AXIsProcessTrusted() else {
+        guard TapPermission.canInstallTaps() else {
             writeQuietly("沒有輔助使用權限，請到「系統設定 → 隱私權與安全性 → 輔助使用」開啟權限。\n")
             exit(2)
         }
