@@ -157,6 +157,7 @@ final class MainWindowModel: ObservableObject {
         }
         phase2Running = running
         if pid != phase2Pid { phase2Pid = pid; watchPhase2(pid) }
+        availableUpdate = updatesAvailable ? UpdateChannel.availableUpdate(runDir: runDir) : nil
 
         let all = readPendingWords(runDir: runDir)
         let groups = groupPendingWords(all)
@@ -372,6 +373,8 @@ final class MainWindowModel: ObservableObject {
     let updatesAvailable = UpdateChannel.isAvailable
     let appVersion = UpdateChannel.shortVersion
     @Published private(set) var automaticUpdateChecks = UpdateChannel.automaticChecksEnabled
+    /// A version the scheduled update check found and has not shown: a dot on "關於" and "更新到⋯" on its button.
+    @Published private(set) var availableUpdate: String?
 
     func setAutomaticUpdateChecks(_ on: Bool) {
         automaticUpdateChecks = on
@@ -703,7 +706,7 @@ final class MainWindowModel: ObservableObject {
             Phase2Files.command, Phase2Files.applying, Phase2Files.lastApply,
             Phase2Files.undone, Phase2Files.removedHistory, Phase2Files.removeResult,
             Phase2Files.undoResult, Phase2Files.onboardingDone, Phase2Files.showPane,
-            Phase2Files.permissionError, "設定.json",
+            Phase2Files.permissionError, Phase2Files.availableUpdate, "設定.json",
         ]
         var parts: [String] = []
         parts.reserveCapacity(names.count)

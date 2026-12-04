@@ -32,6 +32,31 @@ public enum UpdateChannel {
         return Bundle.main.object(forInfoDictionaryKey: automaticChecksKey) as? Bool ?? false
     }
 
+    /// Posted (object: the run folder) when availableUpdate changes, for the menu bar; the window watches the run folder.
+    public static let availableUpdateChanged = Notification.Name("app.zyfixer.Zyfixer.availableUpdateChanged")
+
+    /// A new version the scheduled background check found. Sparkle's window is not brought up for it, because it would
+    /// come in front of whatever the user is typing in; the menu bar and the window show it quietly instead, until the
+    /// user asks for it ("更新到⋯") or the update session ends. Written only by the long-running program.
+    public static func availableUpdate(runDir: String) -> String? {
+        let file = (runDir as NSString).appendingPathComponent(Phase2Files.availableUpdate)
+        guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
+        let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return version.isEmpty ? nil : version
+    }
+
+    public static func setAvailableUpdate(_ version: String?, runDir: String) {
+        let file = (runDir as NSString).appendingPathComponent(Phase2Files.availableUpdate)
+        if let version {
+            _ = IPCStore.writeText(version, to: file)
+        } else {
+            guard FileManager.default.fileExists(atPath: file) else { return }
+            try? FileManager.default.removeItem(atPath: file)
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            availableUpdateChanged, object: runDir, userInfo: nil, deliverImmediately: true)
+    }
+
     /// The version people see (CFBundleShortVersionString), e.g. "1.0.0".
     public static var shortVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""

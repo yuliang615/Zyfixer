@@ -15,6 +15,8 @@ struct MenuData {
     var pendingWordCount = 0
     /// "檢查更新⋯" is offered (UpdateChannel.isAvailable: running from inside Zyfixer.app).
     var updatesAvailable = false
+    /// A version the scheduled update check found and has not shown (UpdateChannel.availableUpdate).
+    var availableUpdate: String?
 }
 
 func collectMenuData(runDir: String, includeFullMenu: Bool) -> MenuData {
@@ -22,6 +24,7 @@ func collectMenuData(runDir: String, includeFullMenu: Bool) -> MenuData {
         hasAccessibilityPermission: !TapPermission.paused && TapPermission.canInstallTapsRecently(),
         currentVal: Date())
     menuData.updatesAvailable = UpdateChannel.isAvailable
+    menuData.availableUpdate = menuData.updatesAvailable ? UpdateChannel.availableUpdate(runDir: runDir) : nil
 
     menuData.pendingWordCount = groupPendingWords(readPendingWords(runDir: runDir)).count
     if includeFullMenu {
@@ -115,7 +118,8 @@ func buildMenuLayout(_ menuData: MenuData) -> MenuLayout {
     layoutRows.append(.separator)
     layoutRows.append(MenuRow(kind: .openSettingsAndHistory, textVal: "設定⋯"))
     if menuData.updatesAvailable {
-        layoutRows.append(MenuRow(kind: .checkForUpdates, textVal: "檢查更新⋯"))
+        layoutRows.append(MenuRow(kind: .checkForUpdates,
+                                  textVal: menuData.availableUpdate.map { "更新到 \($0)⋯" } ?? "檢查更新⋯"))
     }
     layoutRows.append(MenuRow(kind: .quitCollector, textVal: "結束 Zyfixer"))
     return MenuLayout(assessment: assessment, rows: layoutRows)
@@ -173,6 +177,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     private var statusFileWatch: DispatchSourceFileSystemObject?
     private var runDirWatch: DispatchSourceFileSystemObject?
+    private var updateNoteObserver: NSObjectProtocol?
     private var currentIconStatus: OverallStatus?
 
     public init(runDir: String, logDir: String, attachStatusItem: Bool = true, onBeforeQuit: @escaping () -> Void) {
@@ -187,7 +192,14 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             updateStatusIcon()
             watchStatusFile()
             TapPermission.observe(queue: .main) { [weak self] _ in self?.updateStatusIcon() }
+            updateNoteObserver = DistributedNotificationCenter.default().addObserver(
+                forName: UpdateChannel.availableUpdateChanged, object: runDir, queue: .main
+            ) { [weak self] _ in self?.updateStatusIcon() }
         }
+    }
+
+    deinit {
+        if let updateNoteObserver { DistributedNotificationCenter.default().removeObserver(updateNoteObserver) }
     }
 
     public func rebuildMenu() -> NSMenu {
@@ -199,7 +211,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         if statusItem != nil, statusFileWatch == nil { watchStatusFile() }
         let menuData = collectMenuData(runDir: runDir, includeFullMenu: true)
         let appearance = buildMenuLayout(menuData)
-        applyToStatusItem(appearance.assessment, wordCount: menuData.pendingWordCount)
+        applyToStatusItem(appearance.assessment, wordCount: menuData.pendingWordCount, availableUpdate: menuData.availableUpdate)
         menu.removeAllItems()
         for lineText in appearance.rows { menu.addItem(makeMenuItem(lineText)) }
     }
@@ -319,25 +331,30 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func updateStatusIcon() {
         let menuData = collectMenuData(runDir: runDir, includeFullMenu: false)
-        applyToStatusItem(assessOverallStatus(menuData), wordCount: menuData.pendingWordCount)
+        applyToStatusItem(assessOverallStatus(menuData), wordCount: menuData.pendingWordCount,
+                          availableUpdate: menuData.availableUpdate)
     }
 
     private var currentIconWordCount = -1
 
-    private func applyToStatusItem(_ assessment: StatusAssessment, wordCount: Int) {
+    private func applyToStatusItem(_ assessment: StatusAssessment, wordCount: Int, availableUpdate: String?) {
         guard let statusButton = statusItem?.button else { return }
-        if currentIconStatus == assessment.statusKind && statusButton.toolTip == assessment.LogEntry && currentIconWordCount == wordCount { return }
+        // A new version is the quietest thing here: only when nothing else is shown next to the icon.
+        let updateNote = assessment.statusKind == .normal && wordCount == 0 ? availableUpdate : nil
+        let tip = updateNote.map { "有新版本 \($0)" } ?? assessment.LogEntry
+        if currentIconStatus == assessment.statusKind && statusButton.toolTip == tip && currentIconWordCount == wordCount { return }
         currentIconStatus = assessment.statusKind
         currentIconWordCount = wordCount
 
         let keyboardIcon = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Zyfixer")
         keyboardIcon?.isTemplate = true
         let addedWord = (wordCount > 0 ? " \(wordCount)" : "") + (assessment.statusKind == .warning ? "！" : "")
+            + (updateNote != nil ? " •" : "")
         statusButton.image = keyboardIcon
         statusButton.title = addedWord
         statusButton.imagePosition = statusButton.title.isEmpty ? .imageOnly : .imageLeading
         statusButton.appearsDisabled = false
-        statusButton.toolTip = assessment.LogEntry
+        statusButton.toolTip = tip
     }
 
     private func watchStatusFile() {

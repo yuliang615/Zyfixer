@@ -41,7 +41,7 @@ enum Phase2App {
         unsetenv("ZYFIXER_LAUNCHER_WAITS_FOR_READY")
 
         AppUpdater.shutDownBeforeInstall = { proceed in shutDownForUpdate(runDir: runDir, proceed: proceed) }
-        AppUpdater.start()
+        AppUpdater.start(runDir: runDir)
 
         func begin() {
             let loop = Phase2Loop(projectDir: projectDir, runDir: runDir)

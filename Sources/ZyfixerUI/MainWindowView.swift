@@ -76,7 +76,8 @@ struct MainWindowView: View {
                     symbol: "info.circle",
                     tooltip: "關於",
                     active: selection == .about,
-                    showsDot: false
+                    showsDot: model.availableUpdate != nil,
+                    dotColor: .accentColor
                 ) {
                     navigate(to: selection == .about ? .written : .about)
                 }
@@ -180,6 +181,8 @@ private struct TopBarIconButton: View {
     let tooltip: String
     let active: Bool
     let showsDot: Bool
+    /// Orange: something needs fixing (settings). Blue: a new version (關於).
+    var dotColor: Color = .orange
     let action: () -> Void
     @State private var hovered = false
 
@@ -196,7 +199,7 @@ private struct TopBarIconButton: View {
                     )
                 if showsDot {
                     Circle()
-                        .fill(Color.orange)
+                        .fill(dotColor)
                         .frame(width: 6.5, height: 6.5)
                         .offset(x: -2, y: 2)
                 }
@@ -248,7 +251,7 @@ struct AboutPane: View {
                 if model.updatesAvailable {
                     // The long-running program checks (menu bar "檢查更新⋯" does the same); it reads commands only
                     // while it runs, so the button waits for that.
-                    Button("檢查更新") { model.checkForUpdates() }
+                    Button(model.availableUpdate.map { "更新到 \($0)" } ?? "檢查更新") { model.checkForUpdates() }
                         .buttonStyle(SecondaryButtonStyle())
                         .fixedSize()
                         .disabled(!model.phase2Running)
