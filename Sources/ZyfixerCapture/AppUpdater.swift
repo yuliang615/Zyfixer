@@ -259,7 +259,8 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
         AppUpdater.log("要讓使用者知道的錯誤（\(installing ? "更新途中" : "檢查時")）：\(AppUpdater.describe(error))")
         standard.dismissUpdateInstallation()
         let e = error as NSError
-        if e.domain == SUSparkleErrorDomain && e.code == Int(SUError.runningTranslocated.rawValue) {
+        if e.domain == SUSparkleErrorDomain && (e.code == Int(SUError.runningTranslocated.rawValue)
+                                                || e.code == Int(SUError.runningFromDiskImageError.rawValue)) {
             // Opened straight from where it was downloaded (macOS runs it from a hidden copy): Sparkle cannot replace
             // that copy (SPUBasicUpdateDriver.m). Only moving the app fixes it, so that is what this says.
             Self.tell(title: "無法更新", text: "Zyfixer 目前不是從「應用程式」資料夾打開的，無法直接更新。請先結束 Zyfixer，把它拖進「應用程式」資料夾再重開。")

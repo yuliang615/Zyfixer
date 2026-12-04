@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/dd14c7a1-5edc-4952-9ad9-424cacc40601
 
 ## 安裝
 
-1. 到 [Releases](../../releases) 下載 `Zyfixer-1.0.0.dmg`，打開後把 `Zyfixer.app` 拖進「應用程式」。
+1. 到 [Releases](../../releases) 下載最新版的 `.dmg` 檔，打開後把 `Zyfixer.app` 拖進「應用程式」。
 2. 因為還沒經過 Apple 公證，第一次打開會被系統擋下，到「系統設定」→「隱私權與安全性」往下捲到「安全性」，按「強制打開」並輸入密碼即可。
 3. 打開後照畫面上的引導完成兩項設定：點「打開系統設定」開啟**輔助使用**，再點「選擇資料夾」直接按「允許」（讓 Zyfixer 備份與更新蘋果注音詞庫）。
 
