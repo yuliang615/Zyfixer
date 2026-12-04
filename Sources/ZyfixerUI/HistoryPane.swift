@@ -60,15 +60,7 @@ struct HistoryPane: View {
             Divider()
             if model.history.isEmpty {
                 PaneEmptyStateView(message: "還沒有加入過任何詞") {
-                    Button(action: onOpenHowTo) {
-                        HStack(spacing: 4) {
-                            Text("使用教學")
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(AccentButtonStyle())
-                    .fixedSize()
+                    TopBarTextAction(title: "使用教學", action: onOpenHowTo)
                 }
             } else if rows.isEmpty {
                 PaneEmptyStateView(message: "找不到符合「\(searchText)」的詞")

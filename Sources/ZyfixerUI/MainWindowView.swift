@@ -151,7 +151,7 @@ private struct TopBarBackButton: View {
     }
 }
 
-private struct TopBarTextAction: View {
+struct TopBarTextAction: View {
     let title: String
     let action: () -> Void
     @State private var hovered = false
