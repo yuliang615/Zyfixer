@@ -14,6 +14,7 @@ enum CollectorSupervisor {
     private static var stopping = false
     private static var signalSources: [DispatchSourceSignal] = []
     private static var menuBar: MenuBarController?
+    private static var launchObserver: NSObjectProtocol?
     private static var handoverHold: HandoverKeyHold?
     private static var reconnectGuard: ReconnectGuard?
 
@@ -63,7 +64,15 @@ enum CollectorSupervisor {
         if CommandLine.arguments.contains("--watch-parent") {
             startWatchingParent { AppleZhuyinDebugLog.turnSwitchSettingOffNow(); shutDown() }
         }
-        menuBar = MenuBarController(runDir: runDir, logDir: logDir, onBeforeQuit: { shutDown() })
+        // Build the menu bar icon only once AppKit has finished launching. finishLaunching asks WindowServer to make this
+        // process frontmost, and WindowServer grants that when the pointer rests on one of the process's windows; on
+        // macOS 15 the status item is such a window. Built earlier, an icon that appears under a resting pointer can
+        // pull this helper to the front and take focus away from the text field the user is typing in.
+        launchObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didFinishLaunchingNotification, object: app, queue: nil
+        ) { _ in
+            menuBar = MenuBarController(runDir: runDir, logDir: logDir, onBeforeQuit: { shutDown() })
+        }
         atexit_b {
             if (try? String(contentsOfFile: pidPath, encoding: .utf8)) == "\(getpid())" {
                 try? FileManager.default.removeItem(atPath: pidPath)
