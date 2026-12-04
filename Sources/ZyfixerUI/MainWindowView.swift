@@ -228,54 +228,43 @@ struct AboutPane: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 16) {
-                BrandTile(size: 56)
-                // The button sits on the version line (same text baseline).
-                HStack(alignment: .lastTextBaseline, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Zyfixer")
-                        .font(.title2.weight(.bold))
-                    Text("版本 \(appVersion)")
-                        .foregroundStyle(.secondary)
-                }
+        VStack(spacing: 0) {
+            Spacer(minLength: 32)
+            VStack(spacing: 0) {
+                BrandTile(size: 84)
+                    .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
+                Text("Zyfixer")
+                    .font(.system(size: 26, weight: .bold))
+                    .padding(.top, 16)
+                Text("版本 \(appVersion)")
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                Text("幫 macOS 內建注音記住你常打的詞")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 14)
                 if model.updatesAvailable {
-                    Spacer(minLength: 12)
                     // The long-running program checks (menu bar "檢查更新⋯" does the same); it reads commands only
                     // while it runs, so the button waits for that.
-                    Button { model.checkForUpdates() } label: {
-                        IconTitle(title: "檢查更新", systemImage: "arrow.down.circle")
-                    }
-                    .buttonStyle(OutlinedButtonStyle())
-                    .fixedSize()
-                    .disabled(!model.phase2Running)
-                }
+                    Button("檢查更新") { model.checkForUpdates() }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .fixedSize()
+                        .disabled(!model.phase2Running)
+                        .padding(.top, 22)
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 14)
-            .padding(.bottom, 18)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 14) {
-                Text("搭配 macOS 原生注音使用的即時造詞工具。")
-                    .font(.body)
-                Text("這不是另一套輸入法，你打的始終是蘋果內建注音。Zyfixer 只在背景監聽指定快捷鍵，將你框選的詞寫入系統使用者詞庫——就算關掉 Zyfixer 或重開機，原本的注音照樣打得出來。")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("打字內容與詞庫只存在這台 Mac，不會上傳；只有在檢查更新時才會連網。")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 18)
-
-            Spacer()
+            .multilineTextAlignment(.center)
+            .padding(.bottom, 24)
+            Spacer(minLength: 32)
+            Text(model.updatesAvailable ? "本機運作，僅在檢查更新時連網。" : "本機運作，不連網。")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+                .padding(.bottom, 8)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
