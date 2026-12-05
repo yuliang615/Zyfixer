@@ -261,13 +261,49 @@ struct AboutPane: View {
             .multilineTextAlignment(.center)
             .padding(.bottom, 24)
             Spacer(minLength: 32)
-            Text(model.updatesAvailable ? "本機運作，僅在檢查更新時連網。" : "本機運作，不連網。")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 8)
+            VStack(spacing: 6) {
+                // Opens in the browser; Zyfixer itself still connects only to check for updates.
+                AboutLinkButton(title: "GitHub", url: Self.githubURL)
+                Text(model.updatesAvailable ? "本機運作，僅在檢查更新時連網。" : "本機運作，不連網。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.bottom, 8)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static let githubURL = URL(string: "https://github.com/yuliang615/Zyfixer")!
+}
+
+/// Plain grey link with an outward arrow; same hover feel as the top bar's back button.
+private struct AboutLinkButton: View {
+    let title: String
+    let url: URL
+    @State private var hovered = false
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.open(url)
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(hovered ? Color.primary : Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hovered ? 0.06 : 0)))
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .fixedSize()
+        .help(url.absoluteString)
+        .accessibilityLabel(title)
     }
 }
 
