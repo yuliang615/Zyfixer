@@ -9,6 +9,13 @@ enum Phase2App {
     private static var signalSources: [DispatchSourceSignal] = []
     /// The loop once it is made (permissions given), so an update can run its clean-up before Sparkle takes over.
     private static var currentLoop: Phase2Loop?
+    /// Main thread only. Loops stopped by an update's clean-up: their end never ends the program (Sparkle ends it, or
+    /// the collector is started again when the install did not happen).
+    private static var loopsStoppedForUpdate = Set<ObjectIdentifier>()
+    /// Main thread only. True while an update's clean-up runs; an install failure reported meanwhile is taken up when
+    /// the clean-up ends, so the collector is never started while the old one is still being stopped.
+    private static var wrappingUpForUpdate = false
+    private static var restartLoopQuietly: (() -> Void)?
 
     static func run(projectDir: String) -> Never {
         let runDir = (projectDir as NSString).appendingPathComponent("run")
@@ -16,7 +23,7 @@ enum Phase2App {
         try? FileManager.default.createDirectory(atPath: runDir, withIntermediateDirectories: true)
         FileManager.default.changeCurrentDirectoryPath(projectDir)
         setenv(MainWindowApp.appLoopPidVariable, "\(getpid())", 1)
-        let another = DebugSwitchHolder.holder() != nil
+        let another = DebugSwitchHolder.holderAfterGuard() != nil
         let logPath = (runDir as NSString).appendingPathComponent(another ? "phase2-app.沒開始的那一支.log" : "phase2-app.log")
         let previous = (runDir as NSString).appendingPathComponent("phase2-app.上一次.log")
         if !another, FileManager.default.fileExists(atPath: logPath) {
@@ -43,29 +50,40 @@ enum Phase2App {
         AppUpdater.shutDownBeforeInstall = { proceed in shutDownForUpdate(runDir: runDir, proceed: proceed) }
         AppUpdater.start(runDir: runDir)
 
-        func begin() {
-            let loop = Phase2Loop(projectDir: projectDir, runDir: runDir)
-            currentLoop = loop
-            let quiet = !(ProcessInfo.processInfo.environment["ZYFIXER_START_QUIET"] ?? "").isEmpty
-            loop.onStarted = { if !quiet { DispatchQueue.main.async { MainWindowApp.openOrFocus(runDir: runDir, logDir: logDir) } } }
-            QuitRequestHandler.install(mayTurnOff: { loop.started })
+        /// `openWindow`: false when the window is already up (the permission guide) or nobody asked for it (a start at
+        /// login or after an update), so starting never takes the focus from what the user is in.
+        func begin(openWindow: Bool) {
+            QuitRequestHandler.install(mayTurnOff: { loopStarted() }, wrapUp: { done in
+                DispatchQueue.global().async { wrapUpLoop(runDir: runDir); done() }
+            })
             for sig in [SIGINT, SIGTERM, SIGHUP] {
                 signal(sig, SIG_IGN)
                 let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
                 source.setEventHandler {
-                    if loop.started { AppleZhuyinDebugLog.turnSwitchSettingOffNow() }
-                    loop.cleanup(); if loop.started { closeWindow(runDir: runDir) }; exit(1)
+                    if loopStarted() { AppleZhuyinDebugLog.turnSwitchSettingOffNow() }
+                    wrapUpLoop(runDir: runDir); exit(1)
                 }
                 source.resume()
                 signalSources.append(source)
             }
             startWatchingParent {
                 DispatchQueue.global().async {
-                    if loop.started { AppleZhuyinDebugLog.turnSwitchSettingOffNow() }
-                    loop.cleanup(); if loop.started { closeWindow(runDir: runDir) }; exit(1)
+                    if loopStarted() { AppleZhuyinDebugLog.turnSwitchSettingOffNow() }
+                    wrapUpLoop(runDir: runDir); exit(1)
                 }
             }
-            runLoop(loop, runDir: runDir)
+            restartLoopQuietly = {
+                try? FileManager.default.removeItem(atPath: (runDir as NSString).appendingPathComponent(Phase2Files.relaunchedByUpdate))
+                startLoop(projectDir: projectDir, runDir: runDir, logDir: logDir, openWindow: false)
+            }
+            AppUpdater.recoverAfterFailedInstall = {
+                guard !wrappingUpForUpdate else {
+                    AppUpdater.log("收尾還沒做完，做完再把抓字程式接回來。")
+                    return
+                }
+                restartLoopQuietly?()
+            }
+            startLoop(projectDir: projectDir, runDir: runDir, logDir: logDir, openWindow: openWindow)
         }
 
         try? FileManager.default.removeItem(atPath: (runDir as NSString).appendingPathComponent(Phase2Files.onboardingRequest))
@@ -119,7 +137,7 @@ enum Phase2App {
                     waiting = false
                     waitingSources.forEach { $0.cancel() }
                     watch.cancel()
-                    begin()
+                    begin(openWindow: false)
                 default: break
                 }
             }
@@ -129,9 +147,32 @@ enum Phase2App {
             exit(2)
         }
 
-        begin()
+        begin(openWindow: (environment["ZYFIXER_START_QUIET"] ?? "").isEmpty)
         app.run()
         exit(0)
+    }
+
+    private static let loopLock = NSLock()
+
+    private static func loopStarted() -> Bool {
+        loopLock.lock(); defer { loopLock.unlock() }
+        return currentLoop?.started ?? false
+    }
+
+    private static func wrapUpLoop(runDir: String) {
+        loopLock.lock(); let loop = currentLoop; loopLock.unlock()
+        guard let loop else { return }
+        loop.cleanup()
+        if loop.started { closeWindow(runDir: runDir) }
+    }
+
+    /// Makes and runs a loop. Called once at start, and again when an update was let through the clean-up but Sparkle
+    /// did not install it: the collector was stopped for it, so it is started again quietly.
+    private static func startLoop(projectDir: String, runDir: String, logDir: String, openWindow: Bool) {
+        let loop = Phase2Loop(projectDir: projectDir, runDir: runDir)
+        loopLock.lock(); currentLoop = loop; loopLock.unlock()
+        loop.onStarted = { if openWindow { DispatchQueue.main.async { MainWindowApp.openOrFocus(runDir: runDir, logDir: logDir) } } }
+        runLoop(loop, runDir: runDir)
     }
 
     private static func runLoop(_ loop: Phase2Loop, runDir: String) {
@@ -139,10 +180,12 @@ enum Phase2App {
             let result = loop.run()
             if loop.started { closeWindow(runDir: runDir) }
             DispatchQueue.main.async {
-                if AppUpdater.shuttingDownForUpdate {
+                if loopsStoppedForUpdate.contains(ObjectIdentifier(loop)) || AppUpdater.shuttingDownForUpdate {
                     // The loop ended because the update's clean-up stopped the collector. Sparkle quits this process
-                    // when it is ready to install (QuitRequestHandler), and the launcher follows.
-                    AppUpdater.log("主迴圈收好了，等 Sparkle 結束這一支再換版。")
+                    // when it is ready to install (QuitRequestHandler), and the launcher follows; when the install
+                    // did not happen, the collector is started again instead.
+                    AppUpdater.log(AppUpdater.shuttingDownForUpdate ? "主迴圈收好了，等 Sparkle 結束這一支再換版。"
+                                   : "為了更新停下的主迴圈收好了；這次沒有換版，Zyfixer 照常執行。")
                     return
                 }
                 var lines: [String] = []
@@ -166,7 +209,9 @@ enum Phase2App {
     /// restart Apple Zhuyin once with its debug switch off, which waits until nobody is composing) and the window
     /// closed, while this process stays. `proceed` runs on the main thread when all of it is done.
     private static func shutDownForUpdate(runDir: String, proceed: @escaping () -> Void) {
-        let loop = currentLoop
+        loopLock.lock(); let loop = currentLoop; loopLock.unlock()
+        if let loop { loopsStoppedForUpdate.insert(ObjectIdentifier(loop)) }
+        wrappingUpForUpdate = true
         DispatchQueue.global().async {
             if let loop {
                 if loop.started { AppleZhuyinDebugLog.turnSwitchSettingOffNow() }
@@ -175,6 +220,13 @@ enum Phase2App {
             AppUpdater.log("抓字程式收好了。")
             DispatchQueue.main.async {
                 closeWindowAndWait(runDir: runDir) {
+                    wrappingUpForUpdate = false
+                    guard AppUpdater.shuttingDownForUpdate else {
+                        // Sparkle gave up while this was wrapping up: nothing is going to replace this program.
+                        AppUpdater.log("收尾做完了，但這次更新已經停了：把抓字程式接回來。")
+                        restartLoopQuietly?()
+                        return
+                    }
                     markRelaunchByUpdate(runDir: runDir)
                     proceed()
                 }
@@ -247,24 +299,59 @@ enum Phase2App {
     }
 }
 
+/// A quit asked through AppKit (log out, restart, shut down, Sparkle, "Quit & Reopen" in System Settings) is answered
+/// "later" and granted once the clean-up is done: answering "cancel" made macOS report that Zyfixer interrupted the
+/// log out or restart.
 final class QuitRequestHandler: NSObject, NSApplicationDelegate {
     private static var installed: QuitRequestHandler?
     private let mayTurnOff: () -> Bool
+    private let wrapUp: (_ done: @escaping () -> Void) -> Void
+    private var wrappingUp = false
 
-    static func install(mayTurnOff: @escaping () -> Bool) {
-        let handler = QuitRequestHandler(mayTurnOff: mayTurnOff)
+    /// `wrapUp` runs on the main thread and calls `done` once the clean-up is over (or ends the process itself).
+    static func install(mayTurnOff: @escaping () -> Bool, wrapUp: @escaping (_ done: @escaping () -> Void) -> Void) {
+        let handler = QuitRequestHandler(mayTurnOff: mayTurnOff, wrapUp: wrapUp)
         installed = handler
         NSApplication.shared.delegate = handler
     }
 
-    private init(mayTurnOff: @escaping () -> Bool) { self.mayTurnOff = mayTurnOff }
+    private init(mayTurnOff: @escaping () -> Bool, wrapUp: @escaping (_ done: @escaping () -> Void) -> Void) {
+        self.mayTurnOff = mayTurnOff
+        self.wrapUp = wrapUp
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !wrappingUp else { return .terminateLater }
+        wrappingUp = true
+        let reason = Self.quitReason()
+        let sessionEnding = reason.map { Self.sessionEndingReasons.contains($0) } ?? false
+        // Before anything that ends the collector: the guard reads this once the collector is gone.
+        if sessionEnding { AppleZhuyinDebugLog.noteSessionEnding() }
         if mayTurnOff() {
             AppleZhuyinDebugLog.turnSwitchSettingOffNow()
-            writeQuietly("收到系統結束要求，正在關閉除錯開關並收尾。\n", to: STDOUT_FILENO)
+            let why = reason.map { "（原因碼 \(Self.fourCC($0))\(sessionEnding ? "：登入階段要結束" : "")）" } ?? ""
+            writeQuietly("收到系統結束要求\(why)，正在關閉除錯開關並收尾。\n", to: STDOUT_FILENO)
         }
-        kill(getpid(), SIGTERM)
-        return .terminateCancel
+        wrapUp { DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) } }
+        return .terminateLater
+    }
+
+    /// Log out, restart and shut down send the quit Apple Event with a reason; a quit from a menu, from Sparkle or from
+    /// System Settings' "Quit & Reopen" has none.
+    private static let sessionEndingReasons: Set<OSType> = [
+        OSType(kAELogOut), OSType(kAEReallyLogOut), OSType(kAEShowRestartDialog), OSType(kAEShowShutdownDialog),
+        OSType(kAERestart), OSType(kAEShutDown),
+    ]
+
+    private static func quitReason() -> OSType? {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == OSType(kCoreEventClass), event.eventID == OSType(kAEQuitApplication),
+              let reason = event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) else { return nil }
+        return reason.enumCodeValue != 0 ? reason.enumCodeValue : reason.typeCodeValue
+    }
+
+    private static func fourCC(_ code: OSType) -> String {
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> UInt32($0)) }
+        return String(bytes: bytes, encoding: .macOSRoman) ?? String(code)
     }
 }

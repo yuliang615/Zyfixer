@@ -178,3 +178,24 @@ public func appleMethod(_ object: AnyObject, _ selector: Selector) -> IMP? {
     guard let cls: AnyClass = object_getClass(object), class_respondsToSelector(cls, selector) else { return nil }
     return class_getMethodImplementation(cls, selector)
 }
+
+/// Calls a no-argument method of Apple's that is not public, or gives nil when this macOS does not have it (instead of
+/// stopping the program with "unrecognized selector").
+public func callApple(_ object: AnyObject?, _ name: String) -> AnyObject? {
+    guard let object = object as? NSObject else { return nil }
+    let selector = NSSelectorFromString(name)
+    guard object.responds(to: selector) else { return nil }
+    return object.perform(selector)?.takeUnretainedValue() as AnyObject?
+}
+
+/// `value(forKey:)` for a key of an object of Apple's, or nil when this macOS has no such key (where KVC would throw).
+public func appleValue(_ object: AnyObject?, forKey key: String) -> Any? {
+    guard let object = object as? NSObject, !key.isEmpty else { return nil }
+    let capitalized = key.prefix(1).uppercased() + key.dropFirst()
+    let cls: AnyClass = type(of: object)
+    let reachable = ["", "get", "is"].contains { object.responds(to: NSSelectorFromString($0.isEmpty ? key : $0 + capitalized)) }
+        || ["_" + key, key, "_is" + capitalized, "is" + capitalized].contains { (name: String) in
+            name.withCString { class_getInstanceVariable(cls, $0) != nil }
+        }
+    return reachable ? object.value(forKey: key) : nil
+}

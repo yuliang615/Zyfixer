@@ -592,12 +592,20 @@ final class MainWindowModel: ObservableObject {
 
     func toggleHistoryRemoval(_ row: HistoryRow) {
         guard !savingHistoryRemoval else { return }
+        let keysBefore = Set(Self.rowsToRemove(marked: removedHistoryIDs, in: allHistoryRows).compactMap { historyRecordKeys[$0.id] })
         withAnimation(.easeInOut(duration: 0.18)) {
             if removedHistoryIDs.contains(row.id) {
                 removedHistoryIDs.remove(row.id)
             } else {
                 removedHistoryIDs.insert(row.id)
             }
+        }
+        // An unmarked word leaves the queue too, in case an earlier "確認移除" left it there.
+        let keysAfter = Set(Self.rowsToRemove(marked: removedHistoryIDs, in: allHistoryRows).compactMap { historyRecordKeys[$0.id] })
+        let unmarked = keysBefore.subtracting(keysAfter)
+        if !unmarked.isEmpty {
+            let runDir = self.runDir
+            DispatchQueue.global(qos: .userInitiated).async { dropRemoveJobs(keys: unmarked, runDir: runDir) }
         }
     }
 

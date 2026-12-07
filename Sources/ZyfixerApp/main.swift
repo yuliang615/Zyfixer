@@ -83,8 +83,13 @@ final class Launcher: NSObject, NSApplicationDelegate {
         if quietAfterUpdate { env["ZYFIXER_START_QUIET"] = "1" }
         if CommandLine.arguments.contains(Self.reopenedFlag) { env["ZYFIXER_REOPENED"] = "1" }
         p.environment = env
-        p.terminationHandler = { ended in
+        p.terminationHandler = { [weak self] ended in
             DispatchQueue.main.async {
+                if self?.terminatePending == true {
+                    // A quit asked of this process (log out, restart) waits for the child; granting it lets it go on.
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
                 if ended.terminationStatus == 86 {
                     let again = Process()
                     again.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -127,8 +132,14 @@ final class Launcher: NSObject, NSApplicationDelegate {
         return false
     }
 
+    var terminatePending = false
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let c = child, c.isRunning { kill(c.processIdentifier, SIGTERM); return .terminateLater }
+        if let c = child, c.isRunning {
+            terminatePending = true
+            kill(c.processIdentifier, SIGTERM)
+            return .terminateLater
+        }
         return .terminateNow
     }
 

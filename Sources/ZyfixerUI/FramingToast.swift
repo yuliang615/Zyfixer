@@ -413,7 +413,7 @@ public enum FramingToast {
                          backing: .buffered, defer: false)
         w.level = .statusBar
         w.ignoresMouseEvents = true
-        w.collectionBehavior = [.canJoinAllSpaces, .transient]
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         w.isOpaque = false
         w.backgroundColor = .clear
         w.appearance = NSAppearance(named: .darkAqua)

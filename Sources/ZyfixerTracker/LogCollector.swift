@@ -195,17 +195,34 @@ public final class LogCollector {
     var readyToProcess = false
     var restartWarning: String?
 
-    func finish(skipComposingWait: Bool = false) {
-        finishOnce.run { finishNow(skipComposingWait: skipComposingWait) }
+    /// `appsComposing`: the apps (bundle IDs) whose fields still hold text when `composingLeft`.
+    func finish(skipComposingWait: Bool = false, composingLeft: Bool = false, appsComposing: [String] = []) {
+        finishOnce.run { finishNow(skipComposingWait: skipComposingWait, composingLeft: composingLeft, appsComposing: appsComposing) }
     }
 
-    private func finishNow(skipComposingWait: Bool) {
+    /// How long quitting waits for a word still being composed to be committed. Quitting (and with it a restart or a
+    /// log out, which waits for Zyfixer) must not hang on a field left with uncommitted text; past this the switch is
+    /// turned off and the Apple Zhuyin restart is left to --guard-debug-switch.
+    public static let composingWaitLimit: Double = 3
+
+    private func finishNow(skipComposingWait: Bool, composingLeft: Bool, appsComposing: [String]) {
         Reader?.stop()
         Reader = nil
         removePracticeAnswer()
-        if let errMsg = AppleZhuyinDebugLog.disableSwitchAndRestartZhuyin(skipComposingWait: skipComposingWait) {
+        if composingLeft {
+            // Restarting Apple Zhuyin now would cut what is still being composed. The switch goes off at once; the
+            // restart that makes it take effect is left to --guard-debug-switch, which waits until nobody composes —
+            // in these apps too, which may be in the background by then.
+            AppleZhuyinDebugLog.noteAppsLeftComposing(bundleIDs: appsComposing)
+            AppleZhuyinDebugLog.turnSwitchSettingOffNow()
+            noteShutdownProblem("還有輸入框沒上字，除錯開關先關掉，等上字後再重開蘋果注音")
+        } else if let errMsg = AppleZhuyinDebugLog.disableSwitchAndRestartZhuyin(skipComposingWait: skipComposingWait,
+                                                                                composingWaitLimit: Self.composingWaitLimit) {
             writeQuietly("⚠ 關閉除錯開關失敗：\(errMsg)\n", to: STDERR_FILENO)
             noteShutdownProblem("關閉除錯開關失敗（\(errMsg)）")
+        }
+        if let app = AppleZhuyinDebugLog.lastRestartLeftComposing {
+            noteShutdownProblem("「\(AppNames.display(app))」還沒上字，除錯開關已關，等上字後再重開蘋果注音")
         }
         for note in AppleZhuyinDebugLog.lastRestartNotes { noteShutdownProblem(note) }
         log.write("已關閉除錯紀錄", [
@@ -220,19 +237,27 @@ public final class LogCollector {
             guard !isShuttingDown else { onShutdownComplete = completionBlock; shutdownStartedSem.signal(); return }
             isShuttingDown = true
             shutdownStartedSem.signal()
-            pendingCommitWord = nil
             FramingToast.hideLive()
             var notedWaiting = false
+            var composingLeft = false
+            var appsAtGiveUp: [String] = []
+            let giveUpAt = DispatchTime.now() + Self.composingWaitLimit
             func waitForComposition() {
                 let hasMore = tracker.fieldsWithAppleComposition
                 if !hasMore.isEmpty {
-                    if !notedWaiting {
-                        notedWaiting = true
-                        let apps = hasMore.map { "「\(AppNames.display($0.0))」" }.joined(separator: "、")
-                        noteShutdownProblem("\(apps) 仍有未上字的內容，等待上字後再收尾")
+                    let apps = hasMore.map { "「\(AppNames.display($0.0))」" }.joined(separator: "、")
+                    if DispatchTime.now() >= giveUpAt {
+                        composingLeft = true
+                        appsAtGiveUp = hasMore.map(\.app)
+                        noteShutdownProblem("\(apps) 仍有未上字的內容，不再等，先收尾")
+                    } else {
+                        if !notedWaiting {
+                            notedWaiting = true
+                            noteShutdownProblem("\(apps) 仍有未上字的內容，等待上字後再收尾")
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { waitForComposition() }
+                        return
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { waitForComposition() }
-                    return
                 }
                 Reader?.stop()
                 drainRemainingEvents()
@@ -240,9 +265,12 @@ public final class LogCollector {
             func drainRemainingEvents() {
                 stateLock.lock(); let isProcessingEvents = !eventQueue.isEmpty || drainScheduled; stateLock.unlock()
                 if isProcessingEvents || tracker.finalize() { DispatchQueue.main.async { drainRemainingEvents() }; return }
+                dropStagedFramedWords(why: "Zyfixer 結束時還沒上字")
                 writeStatusFile()
+                let appsLeft = tracker.fieldsWithAppleComposition.map(\.app)
+                let leaveRestart = composingLeft || !appsLeft.isEmpty
                 DispatchQueue.global().async { [self] in
-                    finish(skipComposingWait: true)
+                    finish(skipComposingWait: true, composingLeft: leaveRestart, appsComposing: appsLeft + appsAtGiveUp)
                     completionBlock()
                 }
             }
@@ -342,14 +370,7 @@ public final class LogCollector {
                         panelOpen: tracker.candidatePanelOpenInCurrentField, fedUpTo: tracker.lastFedEventTime)
         if framingTap != nil {
             FramingToast.setNativeCursorRect(tracker.currentCursorRect)
-            if let pending = pendingCommitWord, !tracker.appleComposingInCurrentField {
-                pendingCommitWord = nil
-                if phase2IsRunning {
-                    FramingToast.show("正在加入「\(pending.text)」 \(pending.reading)⋯", seconds: 6.0)
-                } else {
-                    FramingToast.hideLive()
-                }
-            }
+            settleStagedFramedWords()
         }
         showWhatIsFramed()
         if tracker.statusComposition != statusComposingText || tracker.statusZhuyin != statusZhuyinText
@@ -361,7 +382,7 @@ public final class LogCollector {
     }
 
     var framedInNote = ""
-    var pendingCommitWord: (text: String, reading: String)?
+    var stagedFramedWords = StagedFramedWords()
     var phase2IsRunning: Bool {
         FileManager.default.fileExists(atPath: (runDir as NSString).appendingPathComponent(Phase2Files.running))
     }
@@ -372,14 +393,12 @@ public final class LogCollector {
         guard framed != framedInNote else { return }
         framedInNote = framed
         if framed.isEmpty || framedInPracticeField() {
-            if pendingCommitWord == nil {
+            if stagedFramedWords.isEmpty {
                 FramingToast.hideLive()
             }
         } else if framed.count >= 2 {
-            pendingCommitWord = nil
             FramingToast.showLive("已框住「\(framed)」　連按兩下 Enter 記住")
         } else {
-            pendingCommitWord = nil
             FramingToast.showLive("已框住「\(framed)」　至少框兩個字")
         }
     }
@@ -420,7 +439,7 @@ public final class LogCollector {
         guard !restartingAfterHold else { return }
         restartingAfterHold = true
         TrackingHandover.begin()
-        pendingCommitWord = nil
+        dropStagedFramedWords(why: "抓字程式要重新開始")
         FramingToast.hideLive()
         Reader?.stop()
         let deadline = Date().addingTimeInterval(2.5)
@@ -567,6 +586,73 @@ public enum DebugSwitchHolder {
             if code == EAGAIN || code == EACCES { return .heldBy(holder() ?? 0) }
             return .failed("鎖不住 \(path)（錯誤碼 \(code)）")
         }
+    }
+
+    /// --guard-debug-switch, which holds the lock only while it restarts Apple Zhuyin.
+    public static let guardFlag = "--guard-debug-switch"
+
+    /// The holder, once a guard holding the lock has finished: a collector starting while the guard restarts Apple
+    /// Zhuyin (under a second; measured 12/07 right as an update opened the new version) waits for it instead of
+    /// taking it for another Zyfixer. A guard still there after `limit` seconds is returned like any other holder.
+    public static func holderAfterGuard(limit: TimeInterval = 15) -> pid_t? {
+        let deadline = Date().addingTimeInterval(limit)
+        while let pid = holder() {
+            guard isGuard(pid), Date() < deadline else { return pid }
+            waitUntilEnded(pid, upTo: deadline.timeIntervalSinceNow)
+        }
+        return nil
+    }
+
+    /// take(), after waiting for a guard holding the lock to finish (see holderAfterGuard).
+    public static func takeAfterGuard() -> Outcome {
+        switch take() {
+        case .heldBy(let pid) where isGuard(pid):
+            if let other = holderAfterGuard(), other != getpid() { return .heldBy(other) }
+            return take()
+        case let outcome:
+            return outcome
+        }
+    }
+
+    private static func isGuard(_ pid: pid_t) -> Bool {
+        arguments(of: pid)?.contains(guardFlag) ?? false
+    }
+
+    private static func waitUntilEnded(_ pid: pid_t, upTo seconds: TimeInterval) {
+        guard seconds > 0 else { return }
+        let kq = kqueue()
+        guard kq >= 0 else { usleep(100_000); return }
+        defer { close(kq) }
+        var change = kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
+                            fflags: UInt32(NOTE_EXIT), data: 0, udata: nil)
+        var got = kevent()
+        var wait = timespec(tv_sec: Int(seconds), tv_nsec: Int((seconds - Double(Int(seconds))) * 1e9))
+        // Returns on the exit, at once if the process is already gone (an error), or when the time is up.
+        while kevent(kq, &change, 1, &got, 1, &wait) < 0 && errno == EINTR {}
+    }
+
+    /// A process's arguments from the kernel (KERN_PROCARGS2: argc, the executable path, then argv).
+    private static func arguments(of pid: pid_t) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
+        var argMax: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctl(&mib, 2, &argMax, &size, nil, 0) == 0, argMax > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(argMax))
+        mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        size = buffer.count
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        var i = MemoryLayout<Int32>.size
+        while i < size && buffer[i] != 0 { i += 1 }
+        while i < size && buffer[i] == 0 { i += 1 }
+        var args: [String] = []
+        while args.count < argc && i < size {
+            let start = i
+            while i < size && buffer[i] != 0 { i += 1 }
+            args.append(String(decoding: buffer[start..<i], as: UTF8.self))
+            i += 1
+        }
+        return args
     }
 
     public static func holder() -> pid_t? {

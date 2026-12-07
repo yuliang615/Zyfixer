@@ -43,7 +43,7 @@ func appleWords(of cells: [CompositionSegment], engine: ZhuyinEngineBridge) -> [
             _ = engine.selectCandidateAt(index)
             return confirmedCandidates(of: engine).last
         }
-        return wholeReadingCandidates(of: engine).first { ($0.value(forKey: "surface") as? String) == text }
+        return wholeReadingCandidates(of: engine).first { (appleValue($0, forKey: "surface") as? String) == text }
     }
     var words: [CompositionSegment] = []
     var end = cells.count

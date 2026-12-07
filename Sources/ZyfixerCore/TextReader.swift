@@ -16,6 +16,9 @@ public struct FocusSnapshot {
     public var markedLocation: Int
     public var markedLength: Int
     public var contentStartOffset: Int = 0
+    /// The app the focused field belongs to.
+    public var bundleID: String?
+    public var pid: pid_t = 0
 
     public init(appName: String, support: FieldSupport, text: String, markedLocation: Int, markedLength: Int, contentStartOffset: Int = 0) {
         self.appName = appName
@@ -128,6 +131,9 @@ public enum TextReader {
         }
     }
 
+    /// Why the last read gave nothing (for logs).
+    nonisolated(unsafe) public static var lastFailure = ""
+
     public static func read(timeout: Double = 0.30, retryOnce: Bool = true) -> FocusSnapshot? {
         if let s = readOnce(timeout: timeout) { return s }
         if retryOnce { return readOnce(timeout: timeout) }
@@ -174,12 +180,16 @@ extension TextReader {
                 snap.support = .noTextField
                 return snap
             }
+            lastFailure = "focused element: AX error \(focusedResult.error.rawValue)"
             return nil
         }
 
         var pid: pid_t = 0
         AXUIElementGetPid(el, &pid)
-        snap.appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "（沒有名字）"
+        let owner = NSRunningApplication(processIdentifier: pid)
+        snap.appName = owner?.localizedName ?? "（沒有名字）"
+        snap.bundleID = owner?.bundleIdentifier
+        snap.pid = pid
         AXUIElementSetMessagingTimeout(el, Float(timeout))
 
         ensureObserving(pid: pid)

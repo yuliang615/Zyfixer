@@ -298,7 +298,7 @@ public enum MainWindowApp {
         window.title = "Zyfixer"
         let host = NSHostingController(rootView: MainWindowView(model: model, start: pane))
         if #available(macOS 13.0, *) {
-            host.sizingOptions = []
+            host.sizingOptions = [.minSize]
         }
         window.contentViewController = host
         window.minSize = NSSize(width: 724, height: 556)
@@ -342,7 +342,7 @@ public enum MainWindowApp {
         let host = NSHostingController(rootView: MainWindowView(model: model, start: preview.pane)
             .environment(\.controlActiveState, .key))
         if #available(macOS 13.0, *) {
-            host.sizingOptions = []
+            host.sizingOptions = [.minSize]
         }
         window.contentViewController = host
         window.setContentSize(size)

@@ -36,6 +36,11 @@ extension LogDrivenTracker {
         case unfinished
         case lostTrack
         case candidatePanelOpen
+        case secureInput
+        case notZhuyin
+        case noReading
+        case splitSegment
+        case outOfSync
 
         public var note: String {
             switch self {
@@ -43,8 +48,13 @@ extension LogDrivenTracker {
             case .punctuation: return "不能包含標點符號"
             case .notFramed: return "請先框住詞再按 Enter"
             case .unfinished: return "請先打完注音再框"
-            case .lostTrack: return "未偵測到框選，請再試一次"
+            case .lostTrack: return "沒有偵測到框選，請重新框一次"
             case .candidatePanelOpen: return "選字視窗開著時框不到字：先選好字或按 Esc，再框"
+            case .secureInput: return "這個欄位受系統保護，無法記詞"
+            case .notZhuyin: return "請先切回注音輸入法"
+            case .noReading: return "框到的內容沒有注音，無法記詞"
+            case .splitSegment: return "框到詞的一半，請框住整個詞再試"
+            case .outOfSync: return "這一段沒有跟上，請重打再框"
             }
         }
     }
@@ -142,18 +152,48 @@ extension LogDrivenTracker {
         return kind == 1 && (keyCode == 36 || keyCode == 76) && modifiers & 0xD900 == 0
     }
 
+    /// Return or keypad Enter (pressed or repeating), with nothing but Shift or Caps Lock held: the key whose commit
+    /// confirms a framed word.
+    func isCommitEnter(_ e: AppleZhuyinDebugLog.Event) -> Bool {
+        guard case .keyEvent(let kind, let keyCode, let modifiers, _, _) = e else { return false }
+        return (kind == 1 || kind == 2) && (keyCode == 36 || keyCode == 76) && modifiers & 0xD900 == 0
+    }
+
+    /// Esc (pressed or repeating) with no modifier but Caps Lock.
+    func isPlainEscape(_ e: AppleZhuyinDebugLog.Event) -> Bool {
+        guard case .keyEvent(let kind, let keyCode, let modifiers, _, _) = e else { return false }
+        return (kind == 1 || kind == 2) && keyCode == 53 && modifiers & 0xFB00 == 0
+    }
+
+    /// Apple has handled the key or click of the current group: what it committed, and whether the composition is gone,
+    /// are known now. The group itself is fed only when the next event starts, which may be long after the last key, so
+    /// framed words are confirmed or let go here.
+    func reportHandled() {
+        guard var group = currentGroup, group.stage == .collecting, !group.handledReported,
+              isKeyOrMouse(group.Event.isMatch), let field = group.field else { return }
+        group.handledReported = true
+        currentGroup = group
+        // The group is not fed yet, so these still describe the field before this key.
+        let panelOpenBefore = field.appleCandidatePanelOpen || field.mirrorController.isCandidateWindowOpen
+        let byEnter = isCommitEnter(group.Event.isMatch)
+        let boundary = min(group.linesBeforeHandled ?? group.lines.count, group.lines.count)
+        for case .commit(let text, _) in group.lines[..<boundary] { appleCommitted?(field, text, byEnter) }
+        if isPlainEscape(group.Event.isMatch), !panelOpenBefore { escapePressed?(field) }
+        if appleComposition(afterHandling: group).isEmpty { compositionEnded?(field) }
+    }
+
     func refuseUnannouncedFramingEnter(_ f: Framing) {
         guard f.refusal == nil, f.inComposition, f.keys != 0, f.eventsAtLastEnter != f.events else { return }
-        let why: String
+        let why: String, kind: FramingRefusalKind
         if f.field.notZhuyinLayout != nil {
-            why = "輸入法不是注音"
+            (why, kind) = ("輸入法不是注音", .notZhuyin)
         } else if isSecureInputOn() {
-            why = "安全輸入啟用中"
+            (why, kind) = ("安全輸入啟用中", .secureInput)
         } else {
-            why = "鍵盤監聽未攔截"
+            (why, kind) = ("鍵盤監聽未攔截", .lostTrack)
         }
         appendItem("框選之後的 Enter 監聽沒有攔")
-        refuseFramedWord("未攔截 Enter（\(why)）", keys: f.keys)
+        refuseFramedWord("未攔截 Enter（\(why)）", keys: f.keys, kind: kind)
     }
 
     func settleFramingEnter(before next: TimedEvent?) {
@@ -237,9 +277,12 @@ extension LogDrivenTracker {
         let field = f.field, ours = f.field.mirrorController
         let composition = ours.composedText as NSString
         guard composition.length > 0 else { return .failure(Refusal(reason: "框選之後組字區已經空了")) }
-        if let reason = field.divergedInSegment { return .failure(Refusal(reason: "這一段我們跟蘋果對不上：\(reason)")) }
+        if let reason = field.divergedInSegment {
+            return .failure(Refusal(reason: "這一段我們跟蘋果對不上：\(reason)", kind: .outOfSync))
+        }
         guard ours.composedText == field.appleComposition else {
-            return .failure(Refusal(reason: "我們的組字區「\(ours.composedText)」跟蘋果的「\(field.appleComposition)」不一樣"))
+            return .failure(Refusal(reason: "我們的組字區「\(ours.composedText)」跟蘋果的「\(field.appleComposition)」不一樣",
+                                    kind: .outOfSync))
         }
         let low = min(ours.cursorOffset, f.anchor), high = max(ours.cursorOffset, f.anchor)
         guard low >= 0, high > low, high <= composition.length else {
@@ -249,7 +292,7 @@ extension LogDrivenTracker {
                                     kind: unfinished ? .unfinished : .notFramed))
         }
         guard field.syllableList.map(\.textVal).joined() == ours.composedText else {
-            return .failure(Refusal(reason: "組字區拆不出蘋果的每一段"))
+            return .failure(Refusal(reason: "組字區拆不出蘋果的每一段", kind: .outOfSync))
         }
         let framed = composition.substring(with: NSRange(location: low, length: high - low))
         var position = 0
@@ -264,7 +307,8 @@ extension LogDrivenTracker {
             }
             guard end > low, start < high else { continue }
             guard start >= low, end <= high else {
-                return .failure(Refusal(reason: "框選的邊界切在蘋果的一段中間（那一段是「\(cell.textVal)」），拆不開"))
+                return .failure(Refusal(reason: "框選的邊界切在蘋果的一段中間（那一段是「\(cell.textVal)」），拆不開",
+                                        kind: .splitSegment))
             }
             covered.append(cell)
         }
@@ -282,7 +326,7 @@ extension LogDrivenTracker {
             }
             if cell.unfinished { return .failure(Refusal(reason: "框到還沒拼完的注音「\(cell.final)」，先拼完再框", kind: .unfinished)) }
             if cell.noZhuyin || cell.syllables.isEmpty || cell.syllables.contains(where: \.isEmpty) {
-                return .failure(Refusal(reason: "框到的「\(cell.final)」在蘋果的切法裡沒有對應的注音"))
+                return .failure(Refusal(reason: "框到的「\(cell.final)」在蘋果的切法裡沒有對應的注音", kind: .noReading))
             }
         }
         if framed.count < 2 {

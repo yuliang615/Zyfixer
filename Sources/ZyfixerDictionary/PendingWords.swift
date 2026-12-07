@@ -352,7 +352,7 @@ public func groupPendingWords(_ words: [PendingWord]) -> [PendingWordGroup] {
 
 @discardableResult
 public func markPendingWordsDone(runDir: String, words: [PendingWord], note: String, backup: String? = nil,
-                                 reasons: [String: String] = [:]) -> String? {
+                                 reasons: [String: String] = [:], extra: [String: [String: Any]] = [:]) -> String? {
     guard !words.isEmpty else { return nil }
     let p = (runDir as NSString).appendingPathComponent("已經寫進詞庫的.jsonl")
     var blob = Data()
@@ -361,6 +361,7 @@ public func markPendingWordsDone(runDir: String, words: [PendingWord], note: Str
         var rec: [String: Any] = ["時間": w.time, "詞": w.word, "注音": w.reading, "處理時間": now, "結果": note]
         if let backup { rec["備份"] = backup }
         if let reason = reasons[w.key] { rec[notWrittenReasonField] = reason }
+        for (field, value) in extra[w.key] ?? [:] { rec[field] = value }
         if let d = try? JSONSerialization.data(withJSONObject: rec, options: [.withoutEscapingSlashes]) {
             blob += d + Data("\n".utf8)
         }
@@ -433,20 +434,23 @@ public func writeWasUndone(_ backup: String, listed: Set<String>, backupRoot: St
     return FileManager.default.fileExists(atPath: (folder as NSString).appendingPathComponent(undoneMarkFile))
 }
 
-public func latestWriteInEffect(runDir: String, backupRoot root: String = backupsRoot()) -> (backup: String, when: Date)? {
-    let undone = undoneBackupList(runDir: runDir)
-    var best: (String, Date)?
+/// How long "還原上次加入" keeps offering a write. Undoing puts the backup taken before that write back in place, so
+/// everything Apple learned after it goes too; past this window that cost outweighs undoing one add.
+public let undoLastWriteWindow: TimeInterval = 30 * 60
+
+/// The write "還原上次加入" can still take back: only the newest write, and only while it is not undone and is younger
+/// than `undoLastWriteWindow`. An undone newest write offers nothing — undoing never walks back to an earlier write.
+public func latestWriteInEffect(runDir: String, backupRoot root: String = backupsRoot(),
+                                now: Date = Date()) -> (backup: String, when: Date)? {
+    var newest: (backup: String, when: Date)?
     for o in jsonLines((runDir as NSString).appendingPathComponent("已經寫進詞庫的.jsonl")) {
         guard o["結果"] as? String == "寫進詞庫了", let b = o["備份"] as? String,
-              !writeWasUndone(b, listed: undone, backupRoot: root),
               let t = (o["處理時間"] as? String).flatMap({ parseISO8601($0) }) else { continue }
-        if let existing = best {
-            if t > existing.1 { best = (b, t) }
-        } else {
-            best = (b, t)
-        }
+        if newest.map({ t > $0.when }) ?? true { newest = (b, t) }
     }
-    return best.map { (backup: $0.0, when: $0.1) }
+    guard let newest, now.timeIntervalSince(newest.when) <= undoLastWriteWindow,
+          !writeWasUndone(newest.backup, listed: undoneBackupList(runDir: runDir), backupRoot: root) else { return nil }
+    return newest
 }
 
 public func undoCommand(forBackup backup: String) -> String { "undo:" + backup }

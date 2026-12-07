@@ -39,6 +39,7 @@ extension LogDrivenTracker {
     }
 
     func feedGroup() {
+        reportHandled()   // a key or click whose handled line never came
         guard var group = currentGroup, group.stage == .collecting else { return }
         group.stage = .fed
         lastFedEventTime = max(lastFedEventTime, group.Event.timestamp)
@@ -50,6 +51,8 @@ extension LogDrivenTracker {
         let mirrorWasComposing = !(target?.mirrorController.composedText.isEmpty ?? true)
 
         let appleCompositionBefore = target?.appleComposition ?? ""
+        let reportCommits = !group.handledReported
+        let byEnter = isCommitEnter(group.Event.isMatch)
         for line in during {
             switch line {
             case .composition(let t, let previewing):
@@ -57,6 +60,7 @@ extension LogDrivenTracker {
             case .commit(let t, _):
                 group.appleCommit.append(t)
                 target?.appleComposition = ""; target?.appleCandidatePanelOpen = false
+                if reportCommits, let target { appleCommitted?(target, t, byEnter) }
             default: break
             }
         }
@@ -549,6 +553,7 @@ extension LogDrivenTracker {
             case .commit(let t, _):
                 groupItem.appleCommit.append(t)
                 thatCopy?.appleComposition = ""; thatCopy?.appleCandidatePanelOpen = false
+                if let thatCopy { appleCommitted?(thatCopy, t, isCommitEnter(groupItem.Event.isMatch)) }
             default: break
             }
         }

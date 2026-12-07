@@ -135,6 +135,7 @@ final class Phase2Loop {
             try? "開不了抓字程式：\(error.localizedDescription)\n".write(toFile: engineErrors, atomically: true, encoding: .utf8)
             return nil
         }
+        DebugSwitchGuard.spawn(watching: p.processIdentifier, executable: executableURL, runDir: runDir)
         return p
     }
 
@@ -214,7 +215,7 @@ final class Phase2Loop {
         try? FileManager.default.createDirectory(atPath: logsPath, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         chmod(logsPath, 0o700)
-        if let holder = DebugSwitchHolder.holder() {
+        if let holder = DebugSwitchHolder.holderAfterGuard() {
             otherCollectorRunning = true
             let msg = "另一支抓字程式還開著（行程編號 \(holder)）。兩支一起跑會把同一段字記兩次，所以這一支不開始；先關掉那一支再開。"
             startProblem = msg
@@ -483,7 +484,6 @@ final class Phase2Loop {
             let began = Phase2ResultFile.now
             let status = runTool(["--undo-last-apply", "--run-dir", runDir], keepFor: nil)
             waitForCollectorHandover()
-            if !fromEsc { lastTry = steadySeconds() }
             let outcome = UndoResultFile.read(file("撤回結果.txt")).flatMap { $0.ended >= began - 1 ? $0 : nil }
             switch outcome?.kind {
             case "done":
@@ -603,7 +603,7 @@ final class Phase2Loop {
         let jobs = queued.isEmpty ? queuedBefore : queued
         let key = ApplyRetryStop.wordsKey(jobs.map(\.key))
         let stop = removeRetryStop.failed(reason: reason, failedWords: key, waitingNow: key)
-        let next = stop ? "同樣的原因已經連續兩次，先不自動再試；再按「確認移除」或要移除別的詞時再試"
+        let next = stop ? "同樣的原因已經連續兩次，先不自動再試，這批詞也從待移除清單拿掉；再按「確認移除」才再試"
                         : "\(retryGap) 秒後自動再試"
         writeQuietly("⚠ 移除詞彙沒有做成（\(reason)，結束碼 \(status)），\(next)。\n", to: STDERR_FILENO)
         say("移除詞彙沒有做成（\(reason)），\(next)。")
@@ -613,10 +613,10 @@ final class Phase2Loop {
                                                 removedKeys: [], reason: reason), to: resultPath)
         if stop {
             removeRequested = false
-            if !loopQueuedRemoveKeys.isEmpty {
-                dropRemoveJobs(keys: loopQueuedRemoveKeys, runDir: runDir)
-                loopQueuedRemoveKeys = []
-            }
+            // The queue holds only what is still asked for: pressing "確認移除" again queues the words still marked, so a
+            // word unmarked meanwhile is not removed later along with something else.
+            dropRemoveJobs(keys: Set(queuedBefore.map(\.key)).union(loopQueuedRemoveKeys), runDir: runDir)
+            loopQueuedRemoveKeys = []
             removeLabel = nil
             removeFailLabel = nil
             fallbackUndoBackup = nil
@@ -660,18 +660,17 @@ final class Phase2Loop {
 
     private var escToast: (token: Int, plain: String)?
 
-    private func showEscToast(label: String) {
-        let text = "✓ 已加入\(label)　按 Esc 取消"
-        let plain = "✓ 已加入\(label)"
+    private func showEscToast(plain: String, seconds: Double) {
+        let text = "\(plain)　按 Esc 取消"
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard self.postAddUndo?.isArmed ?? false else {
                 self.say("［小字條］\(plain)")
-                FramingToast.show(plain, seconds: FramingToast.undoDisplaySeconds)
+                FramingToast.show(plain, seconds: seconds)
                 return
             }
             self.say("［小字條］\(text)")
-            let token = FramingToast.show(text, seconds: FramingToast.undoDisplaySeconds, progressBar: true) { [weak self] in
+            let token = FramingToast.show(text, seconds: seconds, progressBar: true) { [weak self] in
                 self?.postAddUndo?.disarm()
             }
             self.escToast = (token, plain)
@@ -807,33 +806,28 @@ final class Phase2Loop {
                         sentence: waiting.isEmpty ? "已加入。" : "還有 \(waiting.count) 個詞待加入，稍後自動重試。")
             if !waiting.isEmpty && all { addAllRequested = true }
         }
+        var byReason: [(reason: String, words: [String])] = []
         if !dropped.isEmpty {
             let names = dropped.map { "「\($0.word)」" }.joined(separator: "、")
             say("⚠ \(names) 被寫詞程式標成寫不進去（原因看上面那幾行）。")
             writeQuietly("⚠ \(names) 被寫詞程式標成寫不進去，沒有加入詞庫。\n", to: STDERR_FILENO)
             let reasons = notWrittenReasons(runDir: runDir)
-            var byReason: [(reason: String, words: [String])] = []
             for group in dropped {
                 let reason = group.records.compactMap { reasons[$0.key] }.first ?? "無法加入"
                 if let i = byReason.firstIndex(where: { $0.reason == reason }) { byReason[i].words.append(group.word) } else { byReason.append((reason, [group.word])) }
             }
-            let text = byReason.map { entry in
-                let who = entry.words.count == 1 ? "「\(entry.words[0])」" : "「\(entry.words[0])」等 \(entry.words.count) 個詞"
-                return "\(who)無法加入（\(entry.reason)）"
-            }.joined(separator: "；")
-            note(text, seconds: FramingToast.undoDisplaySeconds)
         }
+        // One toast for the whole batch: a refusal shown first was covered at once by "已加入".
         if !added.isEmpty {
-            let label = added.count == 1 ? "「\(added[0].word)」" : "「\(added[0].word)」等 \(added.count) 個詞"
+            let label = AddOutcomeNote.words(added.map(\.word))
             lastAddedRecords = added.flatMap { $0.records.filter { written.contains($0.key) } }
             postAddUndo?.arm(label: label)
             WriteWrapUp.end()
             waitForCollectorHandover()
-            if postAddUndo?.isArmed ?? false {
-                showEscToast(label: label)
-            } else {
-                note("✓ 已加入\(label)", seconds: FramingToast.undoDisplaySeconds)
-            }
+            let plain = AddOutcomeNote.text(added: added.map(\.word), dropped: byReason) ?? "✓ 已加入\(label)"
+            showEscToast(plain: plain, seconds: AddOutcomeNote.seconds(dropped: byReason))
+        } else if let text = AddOutcomeNote.text(added: [], dropped: byReason) {
+            note(text, seconds: AddOutcomeNote.seconds(dropped: byReason))
         }
         try? FileManager.default.removeItem(atPath: file("phase2-套用中.txt"))
         if status == 0 && !(added.isEmpty && !waiting.isEmpty) {
@@ -869,9 +863,15 @@ final class Phase2Loop {
             kill(engine.processIdentifier, SIGTERM)
             if engine.isRunning { _ = ended.wait(timeout: .now() + 30) }
         }
-        let turnOffCode = spawn(["--turn-off-debug-switch"]) { say($0) }
-        if turnOffCode != 0 {
-            writeQuietly("⚠ 收尾時沒能確認蘋果注音的除錯開關關掉了（結束碼 \(turnOffCode)）；下一次開 Zyfixer 收尾時會再關一次。\n", to: STDERR_FILENO)
+        if AppleZhuyinDebugLog.sessionEnding(since: AppleZhuyinDebugLog.processStartTime(getpid()) ?? .infinity) {
+            // The switch setting is already off (the quit request turned it off). A helper started now would be
+            // aborted by the system as it starts AppKit, and Apple Zhuyin ends with the session anyway.
+            say("登入階段要結束了（登出、重新開機或關機）：除錯開關的設定已經關掉，蘋果注音會跟著結束，不用再重開它。")
+        } else {
+            let turnOffCode = spawn(["--turn-off-debug-switch"]) { say($0) }
+            if turnOffCode != 0 {
+                writeQuietly("⚠ 收尾時沒能確認蘋果注音的除錯開關關掉了（結束碼 \(turnOffCode)）；下一次開 Zyfixer 收尾時會再關一次。\n", to: STDERR_FILENO)
+            }
         }
         try? FileManager.default.removeItem(atPath: oldRemindersFile)
     }
@@ -1142,5 +1142,29 @@ final class PostAddUndo {
         disarm()
         if !decision.swallowAndCancel { onDisarmedByOtherInput?() }
         return decision.swallowAndCancel ? nil : pass
+    }
+}
+
+/// The toast a write ends with: what was added and what could not be, in one sentence, so neither covers the other.
+enum AddOutcomeNote {
+    /// Long enough to read both halves when a batch was only partly added.
+    static let mixedSeconds: Double = 4.5
+
+    static func words(_ list: [String]) -> String {
+        list.count == 1 ? "「\(list[0])」" : "「\(list.first ?? "")」等 \(list.count) 個詞"
+    }
+
+    static func text(added: [String], dropped: [(reason: String, words: [String])]) -> String? {
+        let refusals = dropped.map { "\(words($0.words))無法加入（\($0.reason)）" }.joined(separator: "；")
+        switch (added.isEmpty, dropped.isEmpty) {
+        case (true, true): return nil
+        case (true, false): return refusals
+        case (false, true): return "✓ 已加入\(words(added))"
+        case (false, false): return "✓ 已加入\(words(added))，但\(refusals)"
+        }
+    }
+
+    static func seconds(dropped: [(reason: String, words: [String])]) -> Double {
+        dropped.isEmpty ? FramingToast.undoDisplaySeconds : mixedSeconds
     }
 }

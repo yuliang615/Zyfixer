@@ -16,13 +16,18 @@ public enum AppleZhuyinDebugLog {
     /// selected (measured 12/02: in ABC the new one may not come up within 8 s), and no keys need holding.
     public static func enableSwitchAndRestartZhuyin(verifyLayout: Bool = true, waitUntilReady: Bool = true) -> String? {
         if let errMsg = writeDebugSwitch(enabled: true) { return errMsg }
+        clearAppsLeftComposing()
         restartZhuyin(verifyLayout: verifyLayout, waitUntilReady: waitUntilReady)
         return nil
     }
 
-    public static func disableSwitchAndRestartZhuyin(skipComposingWait: Bool = false) -> String? {
+    /// With `composingWaitLimit`, someone still composing after that many seconds is not cut: the switch is set off but
+    /// Apple Zhuyin is not restarted (`lastRestartLeftComposing` names the app), and the restart is left to
+    /// `--guard-debug-switch`, which waits until nobody composes. Outside Zhuyin nothing is waited for.
+    public static func disableSwitchAndRestartZhuyin(skipComposingWait: Bool = false, composingWaitLimit: Double? = nil) -> String? {
         if let errMsg = writeDebugSwitch(enabled: false) { return errMsg }
-        restartZhuyin(skipComposingWait: skipComposingWait)
+        let inZhuyin = inputSourceRightNow().map { $0 == "com.apple.inputmethod.TCIM.Zhuyin" } ?? true
+        restartZhuyin(skipComposingWait: skipComposingWait, waitUntilReady: inZhuyin, composingWaitLimit: composingWaitLimit)
         return nil
     }
 
@@ -34,6 +39,56 @@ public enum AppleZhuyinDebugLog {
 
     static let switchOnSinceFile = (ZhuyinEngineBridge.realHomeDirectory() as NSString)
         .appendingPathComponent("Library/Application Support/Zyfixer/debug-switch-on-since")
+
+    /// Apps that were still composing when a restart of Apple Zhuyin was given up on. The restart is left to
+    /// --guard-debug-switch, which reads the focused field only: an app in the background still holding text would look
+    /// like nobody composing, and the restart would cut that text.
+    static let appsLeftComposingFile = (ZhuyinEngineBridge.realHomeDirectory() as NSString)
+        .appendingPathComponent("Library/Application Support/Zyfixer/debug-switch-composing-apps.txt")
+
+    public struct AppLeftComposing: Hashable {
+        public let pid: Int32
+        /// Tells this process from a later one given the same pid.
+        public let started: Double
+        public let bundleID: String
+
+        /// From the kernel's process table: NSRunningApplication is not kept current in a process that does not run
+        /// its main run loop, like the guard (measured 12/07: its frontmost app never changed over 8 switches).
+        var hasQuit: Bool { pid > 0 && AppleZhuyinDebugLog.processStartTime(pid) != started }
+    }
+
+    /// Apps by pid, as read from the focused field (pid known), or by bundle ID, looked up here in a process whose main
+    /// run loop runs. An app that cannot be found is kept by bundle ID alone and is waited for until seen not composing.
+    public static func noteAppsLeftComposing(pids: [Int32] = [], bundleIDs: [String] = []) {
+        var apps = Set(appsLeftComposing())
+        for pid in pids where pid > 0 {
+            guard let started = processStartTime(pid) else { continue }
+            apps.insert(.init(pid: pid, started: started, bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""))
+        }
+        for id in bundleIDs where !id.isEmpty {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            let found = running.compactMap { app in
+                processStartTime(app.processIdentifier).map { AppLeftComposing(pid: app.processIdentifier, started: $0, bundleID: id) }
+            }
+            apps.formUnion(found.isEmpty ? [.init(pid: 0, started: 0, bundleID: id)] : found)
+        }
+        guard !apps.isEmpty else { return }
+        let lines = apps.map { "\($0.pid)\t\($0.started)\t\($0.bundleID)" }.sorted()
+        try? (lines.joined(separator: "\n") + "\n").write(toFile: appsLeftComposingFile, atomically: true, encoding: .utf8)
+    }
+
+    public static func appsLeftComposing() -> [AppLeftComposing] {
+        let text = (try? String(contentsOfFile: appsLeftComposingFile, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3, let pid = Int32(parts[0]), let started = Double(parts[1]) else { return nil }
+            return AppLeftComposing(pid: pid, started: started, bundleID: parts[2])
+        }
+    }
+
+    public static func clearAppsLeftComposing() {
+        try? FileManager.default.removeItem(atPath: appsLeftComposingFile)
+    }
 
     public static func processStartTime(_ pid: Int32) -> Double? {
         var info = kinfo_proc()
@@ -56,6 +111,38 @@ public enum AppleZhuyinDebugLog {
     static let switchOffSinceFile = (ZhuyinEngineBridge.realHomeDirectory() as NSString)
         .appendingPathComponent("Library/Application Support/Zyfixer/debug-switch-off-since")
 
+    /// Keeps when the switch went from on to off. Several quit paths turn it off in turn (the update's clean-up, the
+    /// collector's signal handler, the system's quit request); one coming after Apple Zhuyin was already restarted with
+    /// the switch off moved this time past that restart, and the new Apple Zhuyin read as started with the switch on
+    /// (measured 12/07: an update restarted it once more, holding the switch lock as the new version started).
+    private static func noteSwitchOff() {
+        let alreadyOff = !FileManager.default.fileExists(atPath: switchOnSinceFile)
+            && FileManager.default.fileExists(atPath: switchOffSinceFile)
+        try? FileManager.default.removeItem(atPath: switchOnSinceFile)
+        guard !alreadyOff else { return }
+        try? String(Date().timeIntervalSince1970).write(toFile: switchOffSinceFile, atomically: true, encoding: .utf8)
+    }
+
+    static let sessionEndingFile = (ZhuyinEngineBridge.realHomeDirectory() as NSString)
+        .appendingPathComponent("Library/Application Support/Zyfixer/session-ending-since")
+
+    /// The login session is ending (log out, restart, shut down). Apple Zhuyin ends with it, so it need not be restarted;
+    /// and a process that first starts AppKit now is aborted by the system, because launchservicesd takes no new
+    /// connections (measured 12/07: "_RegisterApplication(), unable to get application ASN ... so aborting").
+    public static func noteSessionEnding() {
+        try? FileManager.default.createDirectory(atPath: (sessionEndingFile as NSString).deletingLastPathComponent,
+                                                 withIntermediateDirectories: true)
+        try? String(Date().timeIntervalSince1970).write(toFile: sessionEndingFile, atomically: true, encoding: .utf8)
+    }
+
+    /// Whether the session was found ending at or after `time`; a note left by an earlier session is older than any
+    /// process running now, so callers pass their own start time.
+    public static func sessionEnding(since time: Double) -> Bool {
+        guard let text = try? String(contentsOfFile: sessionEndingFile, encoding: .utf8),
+              let at = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return at >= time
+    }
+
     public static func runningZhuyinStillLogsAfterSwitchOff() -> Bool {
         guard !isDebugSwitchEnabled(),
               let text = try? String(contentsOfFile: switchOffSinceFile, encoding: .utf8),
@@ -69,8 +156,7 @@ public enum AppleZhuyinDebugLog {
     public static func turnSwitchSettingOffNow() {
         try? FileManager.default.createDirectory(atPath: (switchOnSinceFile as NSString).deletingLastPathComponent,
                                                  withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(atPath: switchOnSinceFile)
-        try? String(Date().timeIntervalSince1970).write(toFile: switchOffSinceFile, atomically: true, encoding: .utf8)
+        noteSwitchOff()
         CFPreferencesSetValue(debugSwitchKey as CFString, nil, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser,
                               kCFPreferencesAnyHost)
         CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
@@ -83,8 +169,7 @@ public enum AppleZhuyinDebugLog {
             try? String(Date().timeIntervalSince1970).write(toFile: switchOnSinceFile, atomically: true, encoding: .utf8)
             try? FileManager.default.removeItem(atPath: switchOffSinceFile)
         } else {
-            try? FileManager.default.removeItem(atPath: switchOnSinceFile)
-            try? String(Date().timeIntervalSince1970).write(toFile: switchOffSinceFile, atomically: true, encoding: .utf8)
+            noteSwitchOff()
         }
         CFPreferencesSetValue(debugSwitchKey as CFString, enabled ? kCFBooleanTrue : nil, kCFPreferencesAnyApplication,
                               kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
@@ -94,16 +179,24 @@ public enum AppleZhuyinDebugLog {
         return nil
     }
 
-    static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true, waitUntilReady: Bool = true) {
+    static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true, waitUntilReady: Bool = true,
+                              composingWaitLimit: Double? = nil) {
         lastRestartNotes = []
         lastRestartCouldNotTell = nil
+        lastRestartLeftComposing = nil
         // Outside Zhuyin nobody can be composing, and asking the focused field (often System Settings right after a
         // permission) can take its full 0.6 s timeout.
         if !skipComposingWait && waitUntilReady {
-            switch waitUntilNoOneComposing() {
+            switch waitUntilNoOneComposing(limit: composingWaitLimit) {
             case .clear: break
             case .cannotTell(let app):
                 lastRestartCouldNotTell = app
+            case .stillComposing(let app):
+                lastRestartLeftComposing = app
+                noteAppsLeftComposing(pids: [lastComposingPID])
+                writeQuietly("「\(AppNames.display(app))」裡還有沒上字的字，這次不重開蘋果注音（會切斷那些字）；開關已經關了，等上字後再重開。\n",
+                             to: STDERR_FILENO)
+                return
             }
         }
         let layoutBefore = verifyLayout ? keyboardLayoutRightNow() : nil
@@ -145,6 +238,10 @@ public enum AppleZhuyinDebugLog {
 
     public static var lastRestartNotes: [String] = []
     public static var lastRestartCouldNotTell: String?
+    /// Set when the restart was skipped because someone was still composing after the limit given.
+    public static var lastRestartLeftComposing: String?
+    /// The app last seen composing by waitUntilNoOneComposing.
+    static var lastComposingPID: Int32 = 0
 
     public static func keyboardLayoutRightNow() -> String? {
         let p = Process()
@@ -348,14 +445,45 @@ public enum AppleZhuyinDebugLog {
     /// before: often System Settings right after a permission, which may never answer); a readable one gets up to 5 s
     /// of no answers, and while someone is known to be composing there, no limit — the wait ends when it answers again
     /// (composing or not) or when the focus moves to another field.
-    static func waitUntilNoOneComposing() -> ComposingCheck {
+    static func waitUntilNoOneComposing(limit: Double? = nil, alsoWaitFor apps: [AppLeftComposing] = []) -> ComposingCheck {
         var waitingFor: String?
         var sawReadableField = false
         var silentSince: Double?
+        var listed = apps
+        var notedListed = false
+        lastComposingPID = 0
+        func name(_ app: AppLeftComposing) -> String { "「\(AppNames.display(app.bundleID.isEmpty ? "\(app.pid)" : app.bundleID))」" }
+        let began = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
+        func overLimit() -> Bool {
+            guard let limit else { return false }
+            return Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000 - began >= limit
+        }
+        func dropAppsThatQuit() {
+            for app in listed where app.hasQuit {
+                listed.removeAll { $0 == app }
+                writeQuietly("\(name(app))已經結束，不用再等它上字。\n", to: STDERR_FILENO)
+            }
+        }
+        /// A listed app may still hold text: true to keep waiting instead of taking what is in front as the answer.
+        func stillWaitingForListed() -> Bool {
+            guard !listed.isEmpty else { return false }
+            if !notedListed {
+                notedListed = true
+                let names = Set(listed.map(name)).sorted().joined(separator: "、")
+                writeQuietly("\(names)裡還有沒上字的字，等它上字（或程式結束）才重開蘋果注音。\n", to: STDERR_FILENO)
+            }
+            return true
+        }
         while true {
+            dropAppsThatQuit()
             guard let momentNow = TextReader.read(timeout: 0.30, retryOnce: true) else {
+                if stillWaitingForListed() {
+                    if overLimit() { return .stillComposing(app: listed[0].bundleID) }
+                    Thread.sleep(forTimeInterval: 0.2)
+                    continue
+                }
                 guard sawReadableField else {
-                    writeQuietly("⚠ 讀取焦點輸入框逾時或失敗，無法確認是否正在組字。\n", to: STDERR_FILENO)
+                    writeQuietly("⚠ 讀取焦點輸入框逾時或失敗，無法確認是否正在組字（\(TextReader.lastFailure)）。\n", to: STDERR_FILENO)
                     return .cannotTell(app: "")
                 }
                 let now = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
@@ -367,6 +495,7 @@ public enum AppleZhuyinDebugLog {
                     writeQuietly("⚠ 輸入框 5 秒沒有回應，無法確認是否正在組字。\n", to: STDERR_FILENO)
                     return .cannotTell(app: "")
                 }
+                if let waitingFor, overLimit() { return .stillComposing(app: waitingFor) }
                 Thread.sleep(forTimeInterval: 0.2)
                 continue
             }
@@ -374,24 +503,46 @@ public enum AppleZhuyinDebugLog {
                 silentSince = nil
                 writeQuietly("輸入框又有回應了。\n", to: STDERR_FILENO)
             }
+            if momentNow.support == .direct, momentNow.isComposing {
+                sawReadableField = true
+                lastComposingPID = momentNow.pid
+                if waitingFor == nil {
+                    waitingFor = momentNow.appName
+                    writeQuietly("「\(AppNames.display(momentNow.appName))」裡還有沒上字的字，等你上字之後才重開蘋果注音（重開會切斷打到一半的字）。\n", to: STDERR_FILENO)
+                }
+                if overLimit() { return .stillComposing(app: momentNow.appName) }
+                Thread.sleep(forTimeInterval: 0.2)
+                continue
+            }
+            if momentNow.support == .direct {
+                let seen = listed.filter { $0.pid == momentNow.pid || ($0.pid == 0 && $0.bundleID == momentNow.bundleID) }
+                listed.removeAll { seen.contains($0) }
+                if let app = seen.first {
+                    writeQuietly("\(clockStamp())　\(name(app))裡的字上出去了（讀到 \((momentNow.text as NSString).length) 個字、"
+                                 + "組字範圍 \(momentNow.markedLocation)+\(momentNow.markedLength)）。\n", to: STDERR_FILENO)
+                }
+            }
+            if stillWaitingForListed() {
+                if overLimit() { return .stillComposing(app: listed[0].bundleID) }
+                Thread.sleep(forTimeInterval: 0.2)
+                continue
+            }
             if momentNow.support == .noTextField { return .clear }
             guard momentNow.support == .direct else { return .cannotTell(app: momentNow.appName) }
-            sawReadableField = true
-            if !momentNow.isComposing {
-                if let waitingFor { writeQuietly("「\(AppNames.display(waitingFor))」裡的字上出去了，接著重開蘋果注音。\n", to: STDERR_FILENO) }
-                return .clear
-            }
-            if waitingFor == nil {
-                waitingFor = momentNow.appName
-                writeQuietly("「\(AppNames.display(momentNow.appName))」裡還有沒上字的字，等你上字之後才重開蘋果注音（重開會切斷打到一半的字）。\n", to: STDERR_FILENO)
-            }
-            Thread.sleep(forTimeInterval: 0.2)
+            if let waitingFor { writeQuietly("「\(AppNames.display(waitingFor))」裡的字上出去了，接著重開蘋果注音。\n", to: STDERR_FILENO) }
+            return .clear
         }
+    }
+
+    public static func waitUntilNobodyComposes(alsoWaitFor apps: [AppLeftComposing] = []) -> Bool {
+        if case .clear = waitUntilNoOneComposing(alsoWaitFor: apps) { return true }
+        return false
     }
 
     enum ComposingCheck {
         case clear
         case cannotTell(app: String)
+        case stillComposing(app: String)
     }
 
     public static func appleZhuyinPIDs() -> [Int32] {

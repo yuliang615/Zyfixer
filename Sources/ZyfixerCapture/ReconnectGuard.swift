@@ -348,9 +348,24 @@ final class ReconnectGuard {
             return
         }
         me.worker.async {
+            // Every program is watched, and a program in the background moves its own focus too (a window it opens or
+            // closes by itself). Only the program that has the keyboard is the one the next keys go to.
+            guard ReconnectGuard.hasKeyboardFocus(pid) else { return }
             me.lock.lock(); me.lastFocusedPID = pid; me.lock.unlock()
             me.step { $0.focus(pid) }
         }
+    }
+
+    private static func hasKeyboardFocus(_ pid: pid_t) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var value: CFTypeRef?
+        var focused: pid_t = 0
+        if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+           let app = safeAXUIElement(value), AXUIElementGetPid(app, &focused) == .success, focused > 0 {
+            return focused == pid
+        }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
     private func watch(_ pid: pid_t) {

@@ -16,6 +16,8 @@ public enum ZyfixerProductionCLI {
 
         DebugHarness.handleFlagsIfAsked(runDir: runDir, logDir: logDir)
 
+        if args.contains(DebugSwitchGuard.flag) { DebugSwitchGuard.run(arguments: args, runDir: runDir) }
+
         if args.contains("--app") { Phase2App.run(projectDir: projectDir) }
 
         if args.contains("--window") {
@@ -143,8 +145,22 @@ public enum ZyfixerProductionCLI {
                 print("蘋果注音的除錯開關是關的，蘋果注音也沒有在寫紀錄")
                 exit(0)
             }
+            let leftComposing = AppleZhuyinDebugLog.appsLeftComposing()
+            if !AppleZhuyinDebugLog.isDebugSwitchEnabled(), !leftComposing.isEmpty {
+                // The collector already turned the switch off and left the restart to --guard-debug-switch because
+                // these apps hold text being composed; waiting for them again here would only make quitting slower.
+                let names = Set(leftComposing.map { "「\(AppNames.display($0.bundleID))」" }).sorted().joined(separator: "、")
+                print("\(names)還有沒上字的字：開關已經關了，蘋果注音等上字後由看守程式重開")
+                exit(0)
+            }
             if stillLogs { print("開關已經是關的，但蘋果注音是在關之前起來的、還在寫紀錄，重開它一次") }
-            if let err = AppleZhuyinDebugLog.disableSwitchAndRestartZhuyin() { print("關不掉蘋果注音的除錯開關：\(err)"); exit(1) }
+            if let err = AppleZhuyinDebugLog.disableSwitchAndRestartZhuyin(composingWaitLimit: LogCollector.composingWaitLimit) {
+                print("關不掉蘋果注音的除錯開關：\(err)"); exit(1)
+            }
+            if let app = AppleZhuyinDebugLog.lastRestartLeftComposing {
+                print("「\(AppNames.display(app))」還有沒上字的字：開關已經關了，蘋果注音等上字後由看守程式重開")
+                exit(0)
+            }
             for note in AppleZhuyinDebugLog.lastRestartNotes { print(note) }
             if let appName = AppleZhuyinDebugLog.lastRestartCouldNotTell {
                 print("重開蘋果注音之前，看不出「\(AppNames.display(appName))」裡有沒有正在組的字。")

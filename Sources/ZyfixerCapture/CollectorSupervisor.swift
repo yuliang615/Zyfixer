@@ -31,7 +31,7 @@ enum CollectorSupervisor {
             writeQuietly("缺少注音詞庫資料夾的存取權，請在 Zyfixer 的設定按「選擇資料夾」，或到「系統設定 → 隱私權與安全性 → 完全取用磁碟」開啟「\(permissionHolder)」。\n", to: STDERR_FILENO)
             exit(2)
         }
-        switch DebugSwitchHolder.take() {
+        switch DebugSwitchHolder.takeAfterGuard() {
         case .taken: break
         case .heldBy(let pid):
             writeQuietly("已有另一個 Zyfixer 正在執行（PID \(pid)）。\n", to: STDERR_FILENO)
@@ -53,7 +53,8 @@ enum CollectorSupervisor {
         if TapPermission.paused { handoverHold?.suspend() }
         guard startWorker() else { exit(3) }
 
-        QuitRequestHandler.install(mayTurnOff: { true })
+        // Stopping the worker ends this process (workerEnded), which is what the quit asked for.
+        QuitRequestHandler.install(mayTurnOff: { true }, wrapUp: { _ in shutDown() })
         for sig in [SIGINT, SIGTERM, SIGHUP] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)

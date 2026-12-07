@@ -131,11 +131,10 @@ public func teachWords(_ jobs: [TeachJob], staging stagingArg: String?, reuseHom
         var introduced: String? = nil
         func leftPieces(of text: String) -> [AnyObject] {
             giveLeft(text)
-            guard !text.isEmpty, let environment = (engine.rawEngineObject as AnyObject)
-                    .perform(NSSelectorFromString("mecabraEnvironment"))?.takeUnretainedValue(),
-                  let wrapper = (environment as AnyObject).perform(NSSelectorFromString("mecabraContextWrapper"))?.takeUnretainedValue()
+            guard !text.isEmpty, let environment = callApple(engine.rawEngineObject, "mecabraEnvironment"),
+                  let wrapper = callApple(environment, "mecabraContextWrapper")
             else { return [] }
-            return (wrapper as AnyObject).perform(NSSelectorFromString("contextCandidates"))?.takeUnretainedValue() as? [AnyObject] ?? []
+            return callApple(wrapper, "contextCandidates") as? [AnyObject] ?? []
         }
         func giveLeft(_ text: String) {
             for _ in 0..<2 { _ = engine.setSurroundingText(left: text, right: "", contextActionCode: text.isEmpty ? 2 : 1) }
@@ -212,7 +211,7 @@ public func teachWords(_ jobs: [TeachJob], staging stagingArg: String?, reuseHom
                 } else {
                     // Typed alone, a segment can come out cut into pieces (ㄅㄨˋ ㄓ ㄉㄠˋ: the window lists only the last
                     // piece's candidates); Apple's candidates for the whole reading still hold it as one candidate.
-                    candidate = wholeReadingCandidates(of: engine).first { ($0.value(forKey: "surface") as? String) == text }
+                    candidate = wholeReadingCandidates(of: engine).first { (appleValue($0, forKey: "surface") as? String) == text }
                 }
                 guard let candidate, let reference = mecabraReference(of: candidate) else { return nil }
                 kept.append(candidate)
@@ -269,9 +268,8 @@ public func teachWords(_ jobs: [TeachJob], staging stagingArg: String?, reuseHom
             giveLeft(documentLeft)
             let wrapperSelector = NSSelectorFromString("mecabraContextWrapper"), contextSelector = NSSelectorFromString("mecabraContext")
             let giveSelector = NSSelectorFromString("completelyCommitInlineCandidate:")
-            guard let environment = (engine.rawEngineObject as AnyObject).perform(NSSelectorFromString("mecabraEnvironment"))?
-                    .takeUnretainedValue() as AnyObject?,
-                  let wrapper = environment.perform(wrapperSelector)?.takeUnretainedValue() as AnyObject?,
+            guard let environment = callApple(engine.rawEngineObject, "mecabraEnvironment"),
+                  let wrapper = callApple(environment, NSStringFromSelector(wrapperSelector)),
                   let contextImp = appleMethod(wrapper, contextSelector),
                   let context = unsafeBitCast(contextImp, to: ContextGetter.self)(wrapper, contextSelector),
                   let giveImp = appleMethod(wrapper, giveSelector) else {
@@ -395,7 +393,7 @@ func confirmedCandidates(of engine: ZhuyinEngineBridge) -> [AnyObject] {
 /// Apple's candidates for everything typed so far, the whole composition first.
 func wholeReadingCandidates(of engine: ZhuyinEngineBridge) -> [AnyObject] {
     let object = engine.rawEngineObject
-    let buffer = object.value(forKey: "inputBuffer")
+    let buffer = appleValue(object, forKey: "inputBuffer")
     let length = (buffer as? NSString)?.length ?? (buffer as? NSAttributedString)?.length ?? 0
     typealias Aggregate = @convention(c) (AnyObject, Selector, NSRange, UInt) -> AnyObject?
     let selector = NSSelectorFromString("aggregateCandidatesForReadingAtRange:withCandidatesCapacity:")

@@ -98,6 +98,12 @@ public final class LogDrivenTracker {
     public var resolveTypingApp: (() -> String?)?
     public var onSegmentCaptured: ((CapturedSegment) -> Void)?
     public var writeLog: ((String, [String: Any]) -> Void)?
+    /// Text Apple logged as committed into a field's document; `byEnter` when the Return or keypad Enter key made it.
+    var appleCommitted: ((FieldState, String, _ byEnter: Bool) -> Void)?
+    /// A plain Esc pressed in a field while no candidate window was open there.
+    var escapePressed: ((FieldState) -> Void)?
+    /// Apple handled a key or click that left a field with no composition.
+    var compositionEnded: ((FieldState) -> Void)?
     public var diagnostics: TrackerDiagnostics?
     func appendItem(_ k: String, _ n: Int = 1) { diagnostics?.record(k, n) }
 
@@ -122,6 +128,8 @@ public final class LogDrivenTracker {
         var nestedCommitRequests: [Bool] = []
         var modifiersAtCommand: UInt32 = 0
         var nestedCommands = 0
+        /// Its commits and Esc were reported when Apple handled the key or click (reportHandled), not again when fed.
+        var handledReported = false
     }
     var currentGroup: EventGroup?
     var currentChangeCountsAsPick = false
@@ -214,6 +222,7 @@ public final class LogDrivenTracker {
                 group.appleConsumed = consumed
                 group.linesBeforeHandled = group.lines.count
                 currentGroup = group
+                reportHandled()
                 if group.nestedCommitRequests.isEmpty, group.nestedCommands == 0,
                    !appleComposition(afterHandling: group).isEmpty {
                     appendItem("蘋果處理完還在組字就先交給我們那一層")

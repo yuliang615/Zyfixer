@@ -65,6 +65,9 @@ extension LogCollector {
         }
         FramingToast.configure(runDir: runDir)
         tracker.framedWordTaken = { [weak self] word in self?.recordFramedWord(word) }
+        tracker.appleCommitted = { [weak self] field, text, byEnter in self?.appleCommitted(text, in: field, byEnter: byEnter) }
+        tracker.escapePressed = { [weak self] field in self?.letGoFramedWords(in: field, why: "按了 Esc") }
+        tracker.compositionEnded = { [weak self] field in self?.letGoFramedWords(in: field, why: "沒有按 Enter 送出") }
         tracker.framedWordRefused = { [weak self] reason, keys, kind in self?.recordRefusedFraming(reason, keys: keys, kind: kind) }
         tracker.isSecureInputOn = { IsSecureEventInputEnabled() }
         log.write("框選造詞已啟用", [:])
@@ -236,47 +239,96 @@ extension LogCollector {
             record[framedRecordDocumentLeftKey] = word.documentLeft
             record[framedRecordCompositionLeftKey] = word.compositionLeft.map { ["字": $0.text, "注音": $0.syllables] }
         }
-        if word.extendsPrevious, let previous = lastFramedRecordKey { record[framedRecordReplacesKey] = previous }
-        if !unsavedFramedRecords.isEmpty || !appendFramedRecord(record, runDir: runDir) {
-            let why = String(cString: strerror(errno))
-            unsavedFramedRecords.append(record)
-            let message = "無法寫入框選紀錄「\(word.text)」（\(why)），暫存於記憶體並稍後重試"
-            writeQuietly("⚠ \(message)\n", to: STDERR_FILENO)
-            log.write("框選紀錄暫存於記憶體", ["詞": word.text, "原因": why])
-        }
-        lastFramedRecordKey = time + "\u{1}" + word.text
-        wordsTaken += 1
-        lastWord = word.text
-        log.write("記了一個詞", record)
-        framedInNote = word.text
-        if tracker.appleComposingInCurrentField {
-            pendingCommitWord = (word.text, word.zhuyin)
-            if phase2IsRunning {
-                FramingToast.showLive("已框住「\(word.text)」　再按一下 Enter 加入")
-            } else {
-                FramingToast.showLive("已記住「\(word.text)」　再按一下 Enter 送出")
-            }
-        } else {
-            pendingCommitWord = nil
-            if phase2IsRunning {
-                FramingToast.show("正在加入「\(word.text)」 \(word.zhuyin)⋯", seconds: 6.0)
-            } else {
-                FramingToast.show(FramingToast.kept(word.text, reading: word.zhuyin), seconds: FramingToast.keptSeconds)
-            }
-        }
         var line = "★ 記了詞「\(word.text)」　注音 \(word.zhuyin)"
         let changed = word.cells.filter(\.changed)
         if !changed.isEmpty {
             line += "　輸入法原本給的是「\(word.cells.map(\.original).joined())」，換過："
                 + changed.map { "\($0.original)→\($0.final)" }.joined(separator: "、")
         }
+        framedInNote = word.text
+        // The first Enter only frames: the word becomes a record when Enter makes Apple commit text holding it in the same
+        // field. Esc, deleting the composition, or any commit not made by Enter lets it go (StagedFramedWords).
+        guard tracker.appleComposingInCurrentField, let field = tracker.currentItem else {
+            // Apple already took the composition before this framing was settled: whatever ended it was not seen as
+            // the second Enter, so the word is not written behind the user's back.
+            log.write("框住的詞結算時已經沒有在組字，不記", ["詞": word.text, "注音": word.zhuyin])
+            recordRefusedFraming("結算框選時組字已經送出", keys: word.text.count, kind: .lostTrack)
+            return
+        }
+        var staged = StagedFramedWords.Word(field: field, record: record, text: word.text, reading: word.zhuyin, line: line)
+        if word.extendsPrevious, !stagedFramedWords.hasWord(in: field), let previous = lastFramedRecordKey {
+            // Widening a word already written (none waiting here): the new record replaces that one.
+            staged.record[framedRecordReplacesKey] = previous
+        }
+        stagedFramedWords.stage(staged, extendsPrevious: word.extendsPrevious)
+        log.write("框住了一個詞，等按 Enter 上字才記", ["詞": word.text, "注音": word.zhuyin])
+        if phase2IsRunning {
+            FramingToast.showLive("已框住「\(word.text)」　再按一下 Enter 加入")
+        } else {
+            FramingToast.showLive("已記住「\(word.text)」　再按一下 Enter 送出")
+        }
+        writeStatusFile(notify: true)
+    }
+
+    private func saveFramedRecord(_ record: [String: Any], text: String, line: String) {
+        if !unsavedFramedRecords.isEmpty || !appendFramedRecord(record, runDir: runDir) {
+            let why = String(cString: strerror(errno))
+            unsavedFramedRecords.append(record)
+            let message = "無法寫入框選紀錄「\(text)」（\(why)），暫存於記憶體並稍後重試"
+            writeQuietly("⚠ \(message)\n", to: STDERR_FILENO)
+            log.write("框選紀錄暫存於記憶體", ["詞": text, "原因": why])
+        }
+        lastFramedRecordKey = (record["時間"] as? String ?? "") + "\u{1}" + text
+        wordsTaken += 1
+        lastWord = text
+        log.write("記了一個詞", record)
         noteInDetailLog(line)
+    }
+
+    /// Apple committed `text` into `field`; with Enter, every word framed there whose characters are now in the document
+    /// is kept.
+    func appleCommitted(_ text: String, in field: LogDrivenTracker.FieldState, byEnter: Bool) {
+        guard !stagedFramedWords.isEmpty else { return }
+        let kept = stagedFramedWords.committed(text, in: field, byEnter: byEnter)
+        for staged in kept { saveFramedRecord(staged.record, text: staged.text, line: staged.line) }
+        guard let last = kept.last else { return }
+        if phase2IsRunning {
+            let words = kept.map { "「\($0.text)」" }.joined()
+            FramingToast.show(kept.count == 1 ? "正在加入\(words) \(last.reading)⋯" : "正在加入\(words)⋯", seconds: 6.0)
+        } else {
+            FramingToast.hideLive()
+        }
+        writeStatusFile(notify: true)
+    }
+
+    func letGoFramedWords(in field: LogDrivenTracker.FieldState, why: String) {
+        guard !stagedFramedWords.isEmpty else { return }
+        letGo(stagedFramedWords.release(in: field), why: why)
+    }
+
+    /// Framed words whose field no longer composes (or is gone) without Enter having committed them are let go.
+    func settleStagedFramedWords() {
+        guard !stagedFramedWords.isEmpty else { return }
+        letGo(stagedFramedWords.settle(), why: "沒有按 Enter 送出")
+    }
+
+    func dropStagedFramedWords(why: String) {
+        guard !stagedFramedWords.isEmpty else { return }
+        let gone = stagedFramedWords.dropAll()
+        log.write("框住但還沒上字的詞不記了", ["詞": gone.map(\.text), "原因": why])
+    }
+
+    private func letGo(_ gone: [StagedFramedWords.Word], why: String) {
+        guard !gone.isEmpty else { return }
+        let words = gone.map(\.text)
+        log.write("框住的詞\(why)，不記", ["詞": words])
+        noteInDetailLog("框住的「\(words.joined(separator: "」「"))」\(why)，不加入")
+        if stagedFramedWords.isEmpty { FramingToast.hideLive() }
         writeStatusFile(notify: true)
     }
 
     func recordRefusedFraming(_ reason: String, keys: Int, kind: LogDrivenTracker.FramingRefusalKind) {
         framedInNote = ""
-        pendingCommitWord = nil
         if framedInPracticeField() {
             let practice: [String: Any] = ["拒絕": true, "原因": kind.note, "時間": Date().timeIntervalSince1970]
             if let data = try? JSONSerialization.data(withJSONObject: practice) {

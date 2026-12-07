@@ -361,9 +361,18 @@ func recordAndReport(_ p: Prepared, jobs: [Job], alsoDone: [(word: Word, job: In
     print("")
     let written = jobs.indices.filter { p.taught.contains($0) }
     let notTaught = jobs.indices.filter { !p.taught.contains($0) }
-    if let why = markPendingWordsDone(runDir: runDir,
-                                      words: written.map { jobs[$0].word } + alsoDone.filter { p.taught.contains($0.job) }.map(\.word),
-                                      note: "寫進詞庫了", backup: (p.backup as NSString).lastPathComponent) {
+    let doneWords = written.map { jobs[$0].word } + alsoDone.filter { p.taught.contains($0.job) }.map(\.word)
+    var origins: [String: [String: Any]] = [:]
+    for word in doneWords {
+        guard let origin = originForNewWrite(word: word.word, reading: word.reading, backup: p.backup, runDir: runDir) else { continue }
+        origins[word.key] = origin.fields
+        if origin.row != nil || origin.inNewWordTable {
+            print("  「\(word.word)」原本就在你的詞庫裡" + (origin.row != nil ? "（有它那一列）" : "（在蘋果的新詞表）")
+                  + "，之後移除它只會還原成加入之前的樣子，不會刪掉")
+        }
+    }
+    if let why = markPendingWordsDone(runDir: runDir, words: doneWords, note: "寫進詞庫了",
+                                      backup: (p.backup as NSString).lastPathComponent, extra: origins) {
         let msg = "⚠ 詞已經換進詞庫了，但是記錄寫不進去（\(why)）：下一次這幾個詞會再寫一次，「還原上次加入」也找不到這一次。備份在 \(p.backup)"
         print(msg)
         writeQuietly(msg + "\n", to: STDERR_FILENO)

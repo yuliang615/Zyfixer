@@ -221,6 +221,17 @@ public func removeWords(runDir: String, dryRun: Bool) -> ApplyEnd {
 
     func normalizedSyllables(for job: RemoveWordJob) -> [String] { toneMarkedSyllables(job.reading) }
 
+    // A word the user already had before Zyfixer wrote it goes back to how it was, instead of being deleted.
+    let records = handledRecords(runDir: runDir)
+    var originOfPair: [String: WriteOrigin] = [:]
+    for job in jobs {
+        guard let index = job.key.split(separator: "\u{1}", omittingEmptySubsequences: false).last.flatMap({ Int($0) }),
+              records.indices.contains(index), records[index]["詞"] as? String == job.word,
+              let origin = writeOrigin(at: index, in: records) else { continue }
+        let pair = WordPair.key(word: job.word, reading: job.reading)
+        if originOfPair[pair].map({ $0.row == nil && !$0.inNewWordTable }) ?? true { originOfPair[pair] = origin }
+    }
+
     func prepareRemoveRound() -> Prepared? {
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
             .replacingOccurrences(of: "-", with: "")
@@ -257,6 +268,40 @@ public func removeWords(runDir: String, dryRun: Bool) -> ApplyEnd {
         var carriersRemoved = 0
         for job in jobs {
             let syllables = normalizedSyllables(for: job)
+            let origin = originOfPair[WordPair.key(word: job.word, reading: job.reading)]
+            if origin?.inNewWordTable == true || origin?.row != nil {
+                var restored = 0
+                if let row = origin?.row, !syllables.isEmpty {
+                    guard let n = restoreLexiconRow(lexicon: stagingLex, reading: syllables, word: job.word, to: row) else {
+                        let msg = "副本裡的詞庫改不回「\(job.word)」原本那一列，所以什麼都不做；詞彙維持保留，稍後自動再試。"
+                        print(msg); writeQuietly("⚠ \(msg)\n", to: STDERR_FILENO)
+                        writeFailed("更新詞庫失敗")
+                        made.discard()
+                        return nil
+                    }
+                    restored = n
+                } else if !syllables.isEmpty {
+                    restored = -removeLearnedRows(lexicon: stagingLex, reading: syllables, word: job.word)
+                }
+                print("── 移除「\(job.word)」：它在加入之前就在你的詞庫裡，"
+                      + (restored > 0 ? "詞庫那一列還原成加入之前的樣子" : restored < 0 ? "刪掉加入時多出來的詞庫列 \(-restored) 筆" : "詞庫裡沒有要還原的列")
+                      + (origin?.inNewWordTable == true ? "，蘋果新詞表裡的它照原樣留著" : "") + "；學習次數不動")
+                if origin?.inNewWordTable == true { continue }
+                switch blankLexdbReading(lexdb: stagingLexdb, word: job.word, syllables: syllables) {
+                case .success(let token?):
+                    made.lexdbChanged = true
+                    print("   蘋果語言模型新詞表裡它那一列（詞號 \(token)）是這次加入才有的，注音改成「*」")
+                case .success(nil):
+                    break
+                case .failure(let e):
+                    let msg = "改不了副本裡蘋果語言模型的新詞表（\(e.why)），所以什麼都不做；詞彙維持保留，稍後自動再試。"
+                    print(msg); writeQuietly("⚠ \(msg)\n", to: STDERR_FILENO)
+                    writeFailed("更新詞庫失敗")
+                    made.discard()
+                    return nil
+                }
+                continue
+            }
             let deletedRows = removeLearnedRows(lexicon: stagingLex, reading: syllables.isEmpty ? nil : syllables, word: job.word)
             let marked: Int64?, isNewWord: Bool
             switch blankLexdbReading(lexdb: stagingLexdb, word: job.word, syllables: syllables)

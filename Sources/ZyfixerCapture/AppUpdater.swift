@@ -30,6 +30,18 @@ enum AppUpdater {
     /// Set by Phase2App: closes the window and the collector, runs the clean-up, then calls the closure it is given on the
     /// main thread. The process itself stays until Sparkle asks it to quit.
     static var shutDownBeforeInstall: ((_ proceed: @escaping () -> Void) -> Void)?
+    /// Set by Phase2App: starts the collector again (quietly) after an update that was let through the clean-up did not
+    /// get installed. Main thread.
+    static var recoverAfterFailedInstall: (() -> Void)?
+
+    /// Sparkle reported a failure while the program was shut down for an install: nothing will replace it, so it is
+    /// brought back instead of staying without a collector or a menu bar until the user quits it.
+    static func installDidNotHappen(_ why: String) {
+        guard shuttingDownForUpdate else { return }
+        shuttingDownForUpdate = false
+        log("換版沒有做成（\(why)），把抓字程式接回來，原本的 Zyfixer 繼續用。")
+        recoverAfterFailedInstall?()
+    }
 
     private static let shuttingDownLock = NSLock()
     private static var shuttingDownValue = false
@@ -174,6 +186,7 @@ private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         AppUpdater.log("這一輪更新停了：\(AppUpdater.describe(error))")
+        AppUpdater.installDidNotHappen(AppUpdater.describe(error))
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
@@ -185,6 +198,7 @@ private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
         @unknown default: kind = "其他（\(updateCheck.rawValue)）"
         }
         AppUpdater.log("一輪結束（\(kind)）：\(error.map(AppUpdater.describe) ?? "沒有錯誤")")
+        if let error { AppUpdater.installDidNotHappen(AppUpdater.describe(error)) }
     }
 }
 
@@ -234,7 +248,27 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
     }
 
     static func tell(title: String, text: String) {
+        let alert = plainAlert(title: title, text: text)
         NSApp.activate(ignoringOtherApps: true)
+        alert.window.orderFrontRegardless()
+        alert.runModal()
+    }
+
+    /// Like tell, but returns at once and calls `closed` when "好" is pressed. For a failure after the clean-up stopped
+    /// the collector: bringing it back needs the main queue, which a modal alert run from Sparkle's callback (itself a
+    /// main-queue block) holds until the alert is closed (measured 12/07: no collector until "好" was pressed).
+    static func show(title: String, text: String, closed: @escaping () -> Void) {
+        let alert = plainAlert(title: title, text: text)
+        let closer = AlertCloser(alert: alert, closed: closed)
+        alert.buttons.first?.target = closer
+        alert.buttons.first?.action = #selector(AlertCloser.close)
+        AlertCloser.open.append(closer)
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.makeKeyAndOrderFront(nil)
+        alert.window.orderFrontRegardless()
+    }
+
+    private static func plainAlert(title: String, text: String) -> NSAlert {
         let alert = NSAlert()
         alert.icon = MainWindowApp.iconImage()
         alert.messageText = title
@@ -250,8 +284,7 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
             alert.window.setFrameOrigin(NSPoint(x: area.midX - size.width / 2,
                                                 y: area.minY + area.height * 0.58 - size.height / 2))
         }
-        alert.window.orderFrontRegardless()
-        alert.runModal()
+        return alert
     }
 
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
@@ -303,6 +336,9 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
         AppUpdater.log("要讓使用者知道的錯誤（\(installing ? "更新途中" : "檢查時")）：\(AppUpdater.describe(error))")
         standard.dismissUpdateInstallation()
+        // Sparkle reports the abort (didAbortWithError) only after the alert is acknowledged; the collector is brought
+        // back now instead.
+        AppUpdater.installDidNotHappen(AppUpdater.describe(error))
         let e = error as NSError
         if e.domain == SUSparkleErrorDomain && (e.code == Int(SUError.runningTranslocated.rawValue)
                                                 || e.code == Int(SUError.runningFromDiskImageError.rawValue)) {
@@ -310,7 +346,9 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
             // that copy (SPUBasicUpdateDriver.m). Only moving the app fixes it, so that is what this says.
             Self.tell(title: "無法更新", text: "Zyfixer 目前不是從「應用程式」資料夾打開的，無法直接更新。請先結束 Zyfixer，把它拖進「應用程式」資料夾再重開。")
         } else if installing {
-            Self.tell(title: "更新失敗", text: "這次更新沒有完成，原本的 Zyfixer 不受影響，請稍後再試。")
+            installing = false
+            Self.show(title: "更新失敗", text: "這次更新沒有完成，原本的 Zyfixer 不受影響，請稍後再試。", closed: acknowledgement)
+            return
         } else {
             Self.tell(title: "無法檢查更新", text: "現在連不上更新伺服器，請確認網路後再試。")
         }
@@ -370,5 +408,23 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
     func dismissUpdateInstallation() {
         installing = false
         standard.dismissUpdateInstallation()
+    }
+}
+
+/// Keeps a non-modal alert and its "好" handler alive until it is pressed.
+private final class AlertCloser: NSObject {
+    static var open: [AlertCloser] = []
+    private let alert: NSAlert
+    private let closed: () -> Void
+
+    init(alert: NSAlert, closed: @escaping () -> Void) {
+        self.alert = alert
+        self.closed = closed
+    }
+
+    @objc func close() {
+        alert.window.orderOut(nil)
+        Self.open.removeAll { $0 === self }
+        closed()
     }
 }
