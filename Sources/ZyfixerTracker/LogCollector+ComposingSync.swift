@@ -112,8 +112,25 @@ final class ComposingSyncAnswerer {
     }
 
     func check() {
-        guard pending != nil, appleDoneWithEveryKey, nothingQueued() else { return }
-        answer(caughtUp: true)
+        guard pending != nil || !caughtUpWaiters.isEmpty, appleDoneWithEveryKey, nothingQueued() else { return }
+        if pending != nil { answer(caughtUp: true) }
+        let waiters = caughtUpWaiters
+        caughtUpWaiters = []
+        waiters.forEach { $0.run(true) }
+    }
+
+    private var caughtUpWaiters: [(id: UInt64, run: (Bool) -> Void)] = []
+
+    /// Main queue. Runs `run(true)` once Apple has handled every key let through and every logged event is processed, or
+    /// `run(false)` after `ComposingSync.collectorWaitLimit`.
+    func whenCaughtUp(id: UInt64, _ run: @escaping (Bool) -> Void) {
+        caughtUpWaiters.append((id, run))
+        check()
+        guard caughtUpWaiters.contains(where: { $0.id == id }) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + ComposingSync.collectorWaitLimit) { [weak self] in
+            guard let self, let i = self.caughtUpWaiters.firstIndex(where: { $0.id == id }) else { return }
+            self.caughtUpWaiters.remove(at: i).run(false)
+        }
     }
 
     private func answer(caughtUp: Bool) {

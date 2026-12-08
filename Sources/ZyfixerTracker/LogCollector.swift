@@ -130,6 +130,7 @@ public final class LogCollector {
             self?.writeStatusFile()
         }
         startAnsweringComposingSync()
+        startAnsweringPendingRow()
         writeStatusFile()
         DispatchQueue.main.async { [weak self] in self?.refreshPracticeAnswer() }
         return nil
@@ -156,6 +157,17 @@ public final class LogCollector {
             practiceAnswerEngine = engine
         }
         return practiceAnswerEngine
+    }
+
+    /// Writes what the engine shared by the mirrors and the practice answer has learned into the engine home, after one
+    /// analysis (the practice answer) has moved the row of the last commit from Apple's learner into its lexicon.
+    func flushEngineLearning() -> Bool {
+        refreshPracticeAnswer()
+        guard let engine = preparedPracticeAnswerEngine(), let mecabra = Self.mecabra(of: engine),
+              let flush = AppleEngineRuntime.mecabraSymbol("MecabraFlushDynamicData") else { return false }
+        typealias Flush = @convention(c) (OpaquePointer?, Int32) -> Void
+        unsafeBitCast(flush, to: Flush.self)(mecabra, 1)
+        return true
     }
 
     private static func mecabra(of engine: ZhuyinEngineBridge) -> OpaquePointer? {

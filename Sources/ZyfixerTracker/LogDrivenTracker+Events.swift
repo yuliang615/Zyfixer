@@ -15,6 +15,9 @@ extension LogDrivenTracker {
         }
         let updatedVal = FieldState(nameStr: nameVal, mirrorController: thisField, readSyllables: ZhuyinEngineBridge.wrapReadOnly(engineRef))
         thisField.markFakeDocTrustedOffline()
+        updatedVal.convertedCompositionShown = { [weak self, weak updatedVal] in
+            if let updatedVal, updatedVal.notZhuyinLayout == nil { self?.pendingLiveCommit = nil }
+        }
         thisField.onEventNotice = { [weak self, weak updatedVal] eventVal in
             guard let self, let updatedVal else { return }
             self.ourLayerSaid(eventVal, updatedVal)
@@ -591,52 +594,10 @@ extension LogDrivenTracker {
             }
             return
         }
-        if let silentText = groupItem.silentCommitText, groupItem.appleCommit.isEmpty, let ours = groupItem.ourCommit.first {
-            appendItem("安靜上字")
-            record(CapturedSegment(textVal: silentText, syllableList: ours.syllableList, ourComputedText: ours.textVal, field: thatCopy?.nameStr ?? "?",
-                  timestamp: groupItem.Event.timestamp,
-                  untrustedReason: "打字的程式要求輸入法上字，但它自己把這段字丟掉了（安靜上字），畫面上沒有出現這段字"))
-            groupItem.ourCommit.removeFirst()
-        }
-        let parseIntRange = max(groupItem.ourCommit.count, groupItem.appleCommit.count)
-        for k in 0..<parseIntRange {
-            let ours = k < groupItem.ourCommit.count ? groupItem.ourCommit[k] : nil
-            let appleVal = k < groupItem.appleCommit.count ? groupItem.appleCommit[k] : nil
-            if let appleVal, let ours {
-                var cause = ours.didDiverge
-                if ours.textVal != appleVal {
-                    appendItem("上字時兩邊的字不一樣")
-                    cause = cause ?? "上字時我們算的是「\(ours.textVal)」，蘋果送出的是「\(appleVal)」"
-                }
-                record(CapturedSegment(textVal: appleVal, syllableList: ours.syllableList, ourComputedText: ours.textVal, field: thatCopy?.nameStr ?? "?",
-                      timestamp: groupItem.Event.timestamp, untrustedReason: cause))
-            } else if let appleVal, case .keyEvent = groupItem.Event.isMatch, groupItem.weConsumed == false, groupItem.appleConsumed == true {
-                appendItem("輸入法框架自己上的字")
-                var cause: String? = nil
-                if appleVal != "。" {
-                    cause = "蘋果上了「\(appleVal)」，但我們那一層沒有處理這一鍵；照機器碼只有「連按兩下空白換成句號」會這樣，這一次不是那一種"
-                }
-                if let diverged = thatCopy?.divergedInSegment { cause = cause.map { "\($0)；\(diverged)" } ?? diverged }
-                record(CapturedSegment(textVal: appleVal, syllableList: [ZhuyinSyllable(zhuyinText: appleVal, textVal: appleVal, autoComposedText: appleVal, isPunctuation: true)],
-                      ourComputedText: "", field: thatCopy?.nameStr ?? "?", timestamp: groupItem.Event.timestamp, untrustedReason: cause))
-            } else if let appleVal, let layout = thatCopy?.notZhuyinLayout {
-                appendItem("不是注音模式時蘋果上的字")
-                record(CapturedSegment(textVal: appleVal, syllableList: [], ourComputedText: "", field: thatCopy?.nameStr ?? "?", timestamp: groupItem.Event.timestamp,
-                      untrustedReason: "這個輸入框當時用的不是注音（蘋果要的鍵盤配置是「\(layout)」），沒有這一段的注音"))
-            } else if let appleVal {
-                appendItem("蘋果上了字但我們沒有")
-                writeLog?("蘋果上了字但我們沒有對應的那一段", ["蘋果送出去的字": appleVal,
-                                                "我們的組字區": thatCopy?.mirrorController.composedText ?? ""])
-                record(CapturedSegment(textVal: appleVal, syllableList: [], ourComputedText: "", field: thatCopy?.nameStr ?? "?", timestamp: groupItem.Event.timestamp,
-                      untrustedReason: "蘋果上了這段字，但我們那一層沒有同時上字，沒有這一段的注音"))
-            } else if let ours {
-                appendItem("我們上了字但蘋果沒有")
-                writeLog?("我們上了字但蘋果沒有", ["我們算的字": ours.textVal, "蘋果的組字區": thatCopy?.appleComposition ?? ""])
-                var cause = "沒看到蘋果上字的那一行（系統紀錄可能漏了這一行，也可能蘋果沒有上字），字是我們自己算的"
-                if let diverged = ours.didDiverge { cause += "；\(diverged)" }
-                record(CapturedSegment(textVal: ours.textVal, syllableList: ours.syllableList, ourComputedText: ours.textVal, field: thatCopy?.nameStr ?? "?",
-                      timestamp: groupItem.Event.timestamp, untrustedReason: cause))
-            }
+        for resolved in resolvedSegments(of: groupItem, field: thatCopy) {
+            resolved.items.forEach { appendItem($0) }
+            if let line = resolved.log { writeLog?(line.event, line.fields) }
+            record(resolved.segment)
         }
         if let thatCopy {
             let ourSide = thatCopy.mirrorController.composedText, appleSide = thatCopy.appleComposition
@@ -662,6 +623,78 @@ extension LogDrivenTracker {
             appendItem("吃下與否不一樣")
             writeLog?("同一個鍵兩邊吃下與否不一樣", ["事件": describe(groupItem.Event.isMatch), "蘋果吃下": a, "我們吃下": b])
         }
+    }
+
+    struct ResolvedSegment {
+        let segment: CapturedSegment
+        var items: [String] = []
+        var log: (event: String, fields: [String: Any])? = nil
+    }
+
+    /// The segments `flushCurrentGroup` records for a fed group (Apple's commits paired with ours, each with the reason it
+    /// cannot be trusted), with the diagnostics and log lines that go with them. Reads state only, so the last commit of a
+    /// group not flushed yet can be worked out the same way (`currentPendingLiveCommit`).
+    func resolvedSegments(of group: EventGroup, field thatCopy: FieldState?) -> [ResolvedSegment] {
+        var out: [ResolvedSegment] = []
+        var ourCommit = group.ourCommit
+        let fieldName = thatCopy?.nameStr ?? "?"
+        let time = group.Event.timestamp
+        if let silentText = group.silentCommitText, group.appleCommit.isEmpty, let ours = ourCommit.first {
+            out.append(ResolvedSegment(
+                segment: CapturedSegment(textVal: silentText, syllableList: ours.syllableList, ourComputedText: ours.textVal, field: fieldName,
+                                         timestamp: time,
+                                         untrustedReason: "打字的程式要求輸入法上字，但它自己把這段字丟掉了（安靜上字），畫面上沒有出現這段字"),
+                items: ["安靜上字"]))
+            ourCommit.removeFirst()
+        }
+        let parseIntRange = max(ourCommit.count, group.appleCommit.count)
+        for k in 0..<parseIntRange {
+            let ours = k < ourCommit.count ? ourCommit[k] : nil
+            let appleVal = k < group.appleCommit.count ? group.appleCommit[k] : nil
+            if let appleVal, let ours {
+                var cause = ours.didDiverge
+                var items: [String] = []
+                if ours.textVal != appleVal {
+                    items.append("上字時兩邊的字不一樣")
+                    cause = cause ?? "上字時我們算的是「\(ours.textVal)」，蘋果送出的是「\(appleVal)」"
+                }
+                out.append(ResolvedSegment(
+                    segment: CapturedSegment(textVal: appleVal, syllableList: ours.syllableList, ourComputedText: ours.textVal, field: fieldName,
+                                             timestamp: time, untrustedReason: cause),
+                    items: items))
+            } else if let appleVal, case .keyEvent = group.Event.isMatch, group.weConsumed == false, group.appleConsumed == true {
+                var cause: String? = nil
+                if appleVal != "。" {
+                    cause = "蘋果上了「\(appleVal)」，但我們那一層沒有處理這一鍵；照機器碼只有「連按兩下空白換成句號」會這樣，這一次不是那一種"
+                }
+                if let diverged = thatCopy?.divergedInSegment { cause = cause.map { "\($0)；\(diverged)" } ?? diverged }
+                out.append(ResolvedSegment(
+                    segment: CapturedSegment(textVal: appleVal, syllableList: [ZhuyinSyllable(zhuyinText: appleVal, textVal: appleVal, autoComposedText: appleVal, isPunctuation: true)],
+                                             ourComputedText: "", field: fieldName, timestamp: time, untrustedReason: cause),
+                    items: ["輸入法框架自己上的字"]))
+            } else if let appleVal, let layout = thatCopy?.notZhuyinLayout {
+                out.append(ResolvedSegment(
+                    segment: CapturedSegment(textVal: appleVal, syllableList: [], ourComputedText: "", field: fieldName, timestamp: time,
+                                             untrustedReason: "這個輸入框當時用的不是注音（蘋果要的鍵盤配置是「\(layout)」），沒有這一段的注音"),
+                    items: ["不是注音模式時蘋果上的字"]))
+            } else if let appleVal {
+                out.append(ResolvedSegment(
+                    segment: CapturedSegment(textVal: appleVal, syllableList: [], ourComputedText: "", field: fieldName, timestamp: time,
+                                             untrustedReason: "蘋果上了這段字，但我們那一層沒有同時上字，沒有這一段的注音"),
+                    items: ["蘋果上了字但我們沒有"],
+                    log: ("蘋果上了字但我們沒有對應的那一段", ["蘋果送出去的字": appleVal,
+                                                 "我們的組字區": thatCopy?.mirrorController.composedText ?? ""])))
+            } else if let ours {
+                var cause = "沒看到蘋果上字的那一行（系統紀錄可能漏了這一行，也可能蘋果沒有上字），字是我們自己算的"
+                if let diverged = ours.didDiverge { cause += "；\(diverged)" }
+                out.append(ResolvedSegment(
+                    segment: CapturedSegment(textVal: ours.textVal, syllableList: ours.syllableList, ourComputedText: ours.textVal, field: fieldName,
+                                             timestamp: time, untrustedReason: cause),
+                    items: ["我們上了字但蘋果沒有"],
+                    log: ("我們上了字但蘋果沒有", ["我們算的字": ours.textVal, "蘋果的組字區": thatCopy?.appleComposition ?? ""])))
+            }
+        }
+        return out
     }
 
     func applyKeylessPanelAction(_ field: FieldState, panelPlacedAgain: Bool) {

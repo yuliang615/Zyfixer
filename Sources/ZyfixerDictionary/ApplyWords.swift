@@ -178,11 +178,15 @@ func prepareRound(jobs: [Job], home: String, realLex: String, realLM: String, ru
             return nil
         }
     }
+    addLastCommitRow(made, jobs: jobs, runDir: runDir)
+    if made.lastCommitRow == nil { print("  （最後上字那一段沒有另外補詞庫列：\(made.lastCommitNote)）") }
     made.asked = (try? makeCopy(named: "asked", from: nil,
                                 lex: made.staging + "/" + UserDictionaryStore.lexiconInHome,
                                 lm: made.staging + "/" + UserDictionaryStore.modelInCopy)) ?? ""
+    var questions = jobs.map(question(for:))
+    if let row = made.lastCommitRow, let extra = lastCommitQuestion(row) { questions.append(extra) }
     if !made.asked.isEmpty,
-       let data = try? JSONEncoder().encode(jobs.map(question(for:))),
+       let data = try? JSONEncoder().encode(questions),
        fm.createFile(atPath: made.questionsFile, contents: data) {
         made.question = BackgroundRun(["--compose-each", made.questionsFile, "--home", made.asked])
     }
@@ -344,6 +348,17 @@ func recordAndReport(_ p: Prepared, jobs: [Job], alsoDone: [(word: Word, job: In
             out.append((job, got))
             print(line)
         }
+        if let row = p.lastCommitRow {
+            let asked = (p.question?.output() ?? "").split(separator: "\n").compactMap { line -> String? in
+                let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+                return parts.count == 3 && parts[0] == "composed" && Int(parts[1]) == jobs.count ? String(parts[2]) : nil
+            }.first
+            switch asked {
+            case .some(let got) where got == row.surfaceText: print("補上的最後一段：整段重打，蘋果打出的跟那一列一樣")
+            case .some(let got): print("補上的最後一段：整段重打，蘋果打出的跟那一列不一樣（打出 \(got.count) 個字）")
+            case nil: print("補上的最後一段：沒有問整段重打會打出什麼")
+            }
+        }
         return out
     }
     func markNotWritten() {
@@ -411,6 +426,9 @@ final class Prepared {
     var lexdbChanged = false
     var absentBefore: Set<String> = []
     var taught: Set<Int> = []
+    /// The row `addLastCommitRow` put in the copy, and why it put none.
+    var lastCommitRow: RawLexiconRow?
+    var lastCommitNote = ""
     init(backup: String, staging: String) { self.backup = backup; self.staging = staging }
     var jobsFile: String { staging + ".jobs.json" }
     var questionsFile: String { asked + ".questions.json" }

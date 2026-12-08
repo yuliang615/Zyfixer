@@ -388,6 +388,7 @@ extension LogCollector {
             "紀錄檔": log.path,
         ]
         if ComposingSyncAnswerer.shared.started { content[ComposingSync.statusField] = true }
+        if PendingRowAnswer.started { content[PendingRowSync.statusField] = true }
         if let rect = tracker.currentCursorRect {
             content["游標方框"] = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
         }

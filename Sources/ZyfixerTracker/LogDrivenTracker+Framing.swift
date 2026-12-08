@@ -393,7 +393,8 @@ extension LogDrivenTracker {
         return (documentLeft, out)
     }
 
-    func record(_ originalVal: CapturedSegment) {
+    /// The segment as `record` keeps it: untrusted when its characters do not match its syllables.
+    func checked(_ originalVal: CapturedSegment) -> CapturedSegment {
         var segment = originalVal
         if segment.untrustedReason == nil, !segment.syllableList.isEmpty, !segment.charsMatchSyllables {
             let isAllBopomofo = !segment.textVal.isEmpty && segment.textVal.unicodeScalars.allSatisfy(String.isBopomofoScalar)
@@ -402,6 +403,12 @@ extension LogDrivenTracker {
                         ? "送出內容為完整注音（\(segment.textVal)）"
                         : "字與音節對不上（\(segment.syllableList.map(\.textVal).joined()) ≠ \(segment.textVal)）")
         }
+        return segment
+    }
+
+    func record(_ originalVal: CapturedSegment) {
+        let segment = checked(originalVal)
+        pendingLiveCommit = Self.liveCommit(after: segment, pid: appleZhuyinPID)
         appendItem("記了幾段")
         if segment.untrustedReason != nil { appendItem("不可信的段") }
         if !segment.charsMatchSyllables && !segment.syllableList.isEmpty { appendItem("字跟音節對不上的段") }
@@ -414,6 +421,7 @@ extension LogDrivenTracker {
 
     func onAppleZhuyinRestarted(oldVal: Int, newVal: Int) {
         flushCurrentGroup()
+        pendingLiveCommit = nil
         settleFramingEnter(before: nil)
         var messageLine = "蘋果注音已重開（\(oldVal) → \(newVal)）"
         if !composingDescription.isEmpty { messageLine += "，未上字內容中斷：\(composingDescription)" }

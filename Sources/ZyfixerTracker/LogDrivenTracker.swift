@@ -84,7 +84,10 @@ public final class LogDrivenTracker {
         var syllableList: [ZhuyinSyllable] = []
         var divergedInSegment: String?
         var appHasNoIdentifier = false
-        var appleComposition = ""
+        var appleComposition = "" {
+            didSet { if LogDrivenTracker.hasConvertedComposition(appleComposition) { convertedCompositionShown?() } }
+        }
+        var convertedCompositionShown: (() -> Void)?
         var appleCandidatePanelOpen = false
         var lastCursorRect: NSRect?
         var notZhuyinLayout: String?
@@ -312,4 +315,6 @@ public final class LogDrivenTracker {
     var isSecureInputOn: () -> Bool = { false }
     public var onDiagnosticNote: ((String) -> Void)?
     public var onAppleCommitted: (() -> Void)?
+    /// The end of the last trusted commit, whose lexicon row Apple Zhuyin still holds in memory only (`PendingRowSync`).
+    var pendingLiveCommit: PendingLiveCommit?
 }
