@@ -12,8 +12,9 @@ public enum AppleZhuyinDebugLog {
     public static let debugSwitchKey = "IMKServerClientXPCTracing"
 
     /// `waitUntilReady: false` is for when the current input source is not Zhuyin: the old process is still ended
-    /// (so the next one writes the debug log), but there is nothing to wait for — macOS starts Zhuyin again when it is
-    /// selected (measured 12/02: in ABC the new one may not come up within 8 s), and no keys need holding.
+    /// (so the next one writes the debug log) and started again, but no keys are held and the new connection is not
+    /// waited for. (12/02 saw the new one not come up in ABC within 8 s; 12/09 showed that was a launch request
+    /// skipped by imklaunchagent — see `LaunchReply` — and the same requests start it in ABC as in Zhuyin.)
     public static func enableSwitchAndRestartZhuyin(verifyLayout: Bool = true, waitUntilReady: Bool = true) -> String? {
         if let errMsg = writeDebugSwitch(enabled: true) { return errMsg }
         clearAppsLeftComposing()
@@ -206,16 +207,19 @@ public enum AppleZhuyinDebugLog {
             lastRestartNotes.append("蘋果注音寫回逾時（\(ms) ms）")
         }
         guard waitUntilReady else {
-            writeQuietly("\(clockStamp())　重開蘋果注音：目前不是注音輸入法，結束舊的行程後不等新的上線（切回注音時系統會叫起來）。\n",
-                         to: STDERR_FILENO)
+            writeQuietly("\(clockStamp())　重開蘋果注音：目前不是注音輸入法，結束舊的行程，不扣按鍵。\n", to: STDERR_FILENO)
             for pidValue in pidList { _ = kill(pidValue, SIGKILL) }
             let start = Date()
             while Date().timeIntervalSince(start) < 2, pidList.contains(where: { kill($0, 0) == 0 }) {
                 Thread.sleep(forTimeInterval: 0.002)
             }
-            DispatchQueue.global().async {
-                if let problem = askLaunchAgentToLaunchZhuyin() { writeQuietly("\(problem)。\n", to: STDERR_FILENO) }
-            }
+            // Asked here, not on a background queue: the callers that quit (--guard-debug-switch, the shutdown
+            // command) exit right after this returns, which could drop a request still waiting to be sent.
+            let launch = launchUntilNewProcess(previousPIDs: pidList, limit: 3)
+            writeQuietly("\(clockStamp())　重開蘋果注音：" + (launch.newPIDs.isEmpty
+                ? "三秒內沒看到新的行程（\(launch.summary)），切回注音時系統會叫起來。\n"
+                : "新的行程出現了（\(launch.newPIDs.map(String.init).joined(separator: "、"))；\(launch.summary)）。\n"),
+                         to: STDERR_FILENO)
             return
         }
         KeyHold.begin()
@@ -333,20 +337,109 @@ public enum AppleZhuyinDebugLog {
         return items.first { $0.pathExtension == "appex" && Bundle(url: $0)?.bundleIdentifier == zhuyinBundleID }?.path
     }
 
-    public static func askLaunchAgentToLaunchZhuyin() -> String? {
-        guard let bundlePath = zhuyinBundlePath() else { return "找不到蘋果注音的程式包" }
+    /// What imklaunchagent answered to one launch request (CFMessagePort msgid 8000).
+    public enum LaunchReply: Equatable {
+        case notSent(String)
+        /// `kInputMethodLaunchStatusKey` 0. imklaunchagent first asks LaunchServices which processes run Zhuyin's
+        /// .appex (`_LSCopyApplicationsWithPath`) and, if any is listed, skips the launch without logging and answers 0
+        /// (macOS 27.2 machine code). Right after a SIGKILL, LaunchServices can still list the old process: in a slow
+        /// restart seen 12/09 the request landed 2 ms before LaunchServices dropped the old process, and nothing was
+        /// launched for 2 s. So this answer means "not started" and the request has to go again.
+        case stillListed
+        /// Any other answer: imklaunchagent went on to start the extension. It answers -50 even when the start works,
+        /// and also when it skipped because it had not yet handled the old process's interruption (seen in the
+        /// imklaunchagent debug log on 12/09: request handled 6 ms before the interruption, and no launch). Only
+        /// a new process tells the two apart.
+        case tried(status: Int?)
+    }
+
+    static func launchReply(from data: Data?) -> LaunchReply {
+        guard let data,
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        else { return .tried(status: nil) }
+        let status = (plist["kInputMethodLaunchStatusKey"] as? NSNumber)?.intValue
+        return status == 0 ? .stillListed : .tried(status: status)
+    }
+
+    public static func sendLaunchRequest() -> LaunchReply {
+        guard let bundlePath = zhuyinBundlePath() else { return .notSent("找不到蘋果注音的程式包") }
         let request: NSDictionary = ["kInputMethodExecutablePathKey": bundlePath,
                                      "kInputMethodBundleIdentifierKey": zhuyinBundleID,
                                      "kInputMethodIsNSExtensionKey": true]
         guard let data = try? PropertyListSerialization.data(fromPropertyList: request, format: .xml, options: 0),
               let port = CFMessagePortCreateRemote(nil, "com.apple.inputmethodkit.launcher" as CFString) else {
-            return "連不上負責啟動輸入法的系統服務（imklaunchagent）"
+            return .notSent("連不上負責啟動輸入法的系統服務（imklaunchagent）")
         }
         var reply: Unmanaged<CFData>?
         let status = CFMessagePortSendRequest(port, 8000, data as CFData, 2.0, 5.0,
                                               "IMKClient_com.apple.inputmethodkit.launcher" as CFString, &reply)
-        _ = reply?.takeRetainedValue()
-        return status == kCFMessagePortSuccess ? nil : "請 imklaunchagent 啟動蘋果注音的那一則訊息送不出去（狀態 \(status)）"
+        let answer = reply?.takeRetainedValue() as Data?
+        guard status == kCFMessagePortSuccess else {
+            return .notSent("請 imklaunchagent 啟動蘋果注音的那一則訊息送不出去（狀態 \(status)）")
+        }
+        return launchReply(from: answer)
+    }
+
+    public static func askLaunchAgentToLaunchZhuyin() -> String? {
+        if case .notSent(let problem) = sendLaunchRequest() { return problem }
+        return nil
+    }
+
+    /// Gap between launch requests while one is answered -50 but no new process exists yet. A request that reaches
+    /// imklaunchagent while a start is under way changes nothing (12/09, 27.2.1: requests every 10 ms, 12 restarts,
+    /// 12 extension starts, one process each), and a start shows its process 17–89 ms after the request (25 restarts).
+    /// So this gap decides nothing; it only keeps the system log from getting a "-50" line every 10 ms.
+    static let launchRequestGap: TimeInterval = 0.1
+
+    public struct LaunchOutcome {
+        public var newPIDs: [Int32] = []
+        public var requests = 0
+        public var stillListed = 0
+        public var problem: String?
+        public var summary: String {
+            "送了 \(requests) 次啟動請求，其中 \(stillListed) 次系統回「舊的還在」" + (problem.map { "；\($0)" } ?? "")
+        }
+    }
+
+    /// Asks imklaunchagent to start Apple Zhuyin, and asks again while no new process exists. imklaunchagent only
+    /// learns that the old process died through LaunchServices and its own interruption handler, both of which can
+    /// trail `kill(pid, 0)` failing; a request that arrives first is skipped (see `LaunchReply`). "Still listed" is
+    /// asked again at the caller's next look (10 ms); "tried" is asked again after `launchRequestGap`.
+    struct LaunchAsker {
+        var outcome = LaunchOutcome()
+        private var lastSent: Date?
+        private var askAtNextLook = true
+
+        mutating func askIfDue(send: () -> LaunchReply = sendLaunchRequest, now: Date = Date()) {
+            guard askAtNextLook || lastSent.map({ now.timeIntervalSince($0) >= launchRequestGap }) ?? true else { return }
+            outcome.requests += 1
+            lastSent = now
+            switch send() {
+            case .notSent(let problem): outcome.problem = problem; askAtNextLook = false
+            case .stillListed: outcome.stillListed += 1; askAtNextLook = true
+            case .tried: askAtNextLook = false
+            }
+        }
+    }
+
+    static func newZhuyinPIDs(besides previousPIDs: [Int32]) -> [Int32]? {
+        let now = appleZhuyinPIDs()
+        return !now.isEmpty && !now.allSatisfy({ previousPIDs.contains($0) }) ? now : nil
+    }
+
+    /// Starts Apple Zhuyin without holding keys and returns once a process not in `previousPIDs` exists (or `limit`).
+    public static func launchUntilNewProcess(previousPIDs: [Int32], limit: TimeInterval) -> LaunchOutcome {
+        var asker = LaunchAsker()
+        let start = Date()
+        while Date().timeIntervalSince(start) < limit {
+            if let pids = newZhuyinPIDs(besides: previousPIDs) {
+                asker.outcome.newPIDs = pids
+                break
+            }
+            asker.askIfDue()
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return asker.outcome
     }
 
     public static func waitForAppleZhuyinReady(previousPIDs: [Int32], timeoutSeconds: Double = 8) -> Bool {
@@ -354,10 +447,8 @@ public enum AppleZhuyinDebugLog {
         while Date().timeIntervalSince(start) < 2, previousPIDs.contains(where: { kill($0, 0) == 0 }) {
             Thread.sleep(forTimeInterval: 0.002)
         }
-        if let problem = askLaunchAgentToLaunchZhuyin() {
-            writeQuietly("\(problem)；下一次打字時系統會把蘋果注音叫起來。\n", to: STDERR_FILENO)
-        }
         let requestSentAt = Date()
+        var asker = LaunchAsker()
         var sawNewProcess = false
         var rescueShiftSent = false
         var endpointChecks: [String] = []
@@ -367,13 +458,18 @@ public enum AppleZhuyinDebugLog {
                 let currentItem = appleZhuyinPIDs()
                 sawNewProcess = !currentItem.isEmpty && !currentItem.allSatisfy { previousPIDs.contains($0) }
                 if sawNewProcess {
-                    writeQuietly("\(clockStamp())　重開蘋果注音：新的行程出現了（\(currentItem.map(String.init).joined(separator: "、"))）。\n",
+                    let asked = asker.outcome.requests > 1 || asker.outcome.problem != nil ? "；\(asker.outcome.summary)" : ""
+                    writeQuietly("\(clockStamp())　重開蘋果注音：新的行程出現了（\(currentItem.map(String.init).joined(separator: "、"))）\(asked)。\n",
                                  to: STDERR_FILENO)
+                } else {
+                    asker.askIfDue()
                 }
             }
+            // Last line only (kept from before 1.0.8): the requests above should never leave it two seconds without a
+            // new process. The Shift makes the front app's text system ask for Zhuyin through its own path.
             if !sawNewProcess, !rescueShiftSent, Date().timeIntervalSince(requestSentAt) > 2 {
                 rescueShiftSent = true
-                writeQuietly("請 imklaunchagent 啟動之後兩秒還沒看到蘋果注音，送一下 Shift 讓系統把它叫起來。\n", to: STDERR_FILENO)
+                writeQuietly("請 imklaunchagent 啟動之後兩秒還沒看到蘋果注音（\(asker.outcome.summary)），送一下 Shift 讓系統把它叫起來。\n", to: STDERR_FILENO)
                 postHarmlessWakeKey()
             }
             var ready = false

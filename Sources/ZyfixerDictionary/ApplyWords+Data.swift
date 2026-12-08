@@ -146,10 +146,11 @@ func backUpBeforeUndo(home: String, lex: String, lm: String) throws -> String {
 
 let modelFiles = ["dynamic.dat", "cache.dat", "meta.dat", "lexdb.dat", "tags.dat", "Info.plist"]
 
-func restore(backup: String, lex: String, lm: String) throws {
+/// `killed` collects every Apple Zhuyin process ended here (also when it throws), for `waitForAppleZhuyinReady`.
+func restore(backup: String, lex: String, lm: String, killed: inout [Int32]) throws {
     finishWhatFollowsWhateverComes()
-    killZhuyin()
-    defer { killZhuyinStartedDuringSwap() }
+    killed += killZhuyin()
+    defer { killed += killZhuyinStartedDuringSwap() }
     try restoreFiles(backup: backup, lex: lex, lm: lm)
 }
 
@@ -195,10 +196,11 @@ func killZhuyin() -> [Int32] {
     return old
 }
 
-func killZhuyinStartedDuringSwap() {
-    guard !AppleZhuyinDebugLog.appleZhuyinPIDs().isEmpty else { return }
+@discardableResult
+func killZhuyinStartedDuringSwap() -> [Int32] {
+    guard !AppleZhuyinDebugLog.appleZhuyinPIDs().isEmpty else { return [] }
     print("（換檔的那一下蘋果注音被叫起來了，它讀到的是舊檔案，所以再重開它一次。）")
-    killZhuyin()
+    return killZhuyin()
 }
 
 func restartedLine(since began: Date) -> String {

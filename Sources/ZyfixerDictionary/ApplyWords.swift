@@ -277,17 +277,18 @@ func swapIn(_ p: Prepared, realLex: String, realLM: String) -> Bool {
             }
         }
     } catch { swapError = error.localizedDescription }
-    killZhuyinStartedDuringSwap()
+    let startedDuringSwap = killZhuyinStartedDuringSwap()
     if let e = swapError {
         let failMsg = "覆蓋失敗（\(e)），把備份放回去…"
         print(failMsg)
         writeQuietly("⚠ \(failMsg)\n", to: STDERR_FILENO)
-        do { try restore(backup: p.backup, lex: realLex, lm: realLM) } catch {
+        var killedPids = oldPids + startedDuringSwap
+        do { try restore(backup: p.backup, lex: realLex, lm: realLM, killed: &killedPids) } catch {
             let msg = "⚠ 放回備份時也出錯（\(error.localizedDescription)）。"
             print(msg)
             writeQuietly(msg + "\n", to: STDERR_FILENO)
         }
-        if AppleZhuyinDebugLog.waitForAppleZhuyinReady(previousPIDs: AppleZhuyinDebugLog.appleZhuyinPIDs()) {
+        if AppleZhuyinDebugLog.waitForAppleZhuyinReady(previousPIDs: killedPids) {
             AppleZhuyinDebugLog.checkZhuyinLayoutAfterRestart(beforeLayout: layoutBefore, beforeSource: sourceBefore)
         } else {
             let msg = "⚠ 放回備份之後，蘋果注音沒有在預期時間內起來。"
@@ -305,7 +306,7 @@ func swapIn(_ p: Prepared, realLex: String, realLM: String) -> Bool {
         }
         return false
     }
-    if AppleZhuyinDebugLog.waitForAppleZhuyinReady(previousPIDs: oldPids) {
+    if AppleZhuyinDebugLog.waitForAppleZhuyinReady(previousPIDs: oldPids + startedDuringSwap) {
         print(restartedLine(since: restartBegan))
         AppleZhuyinDebugLog.checkZhuyinLayoutAfterRestart(beforeLayout: layoutBefore, beforeSource: sourceBefore)
     } else {

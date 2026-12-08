@@ -272,8 +272,9 @@ public enum ZyfixerProductionCLI {
 }
 
 func askZhuyinToStartAndWait() -> Bool {
-    if let problem = AppleZhuyinDebugLog.askLaunchAgentToLaunchZhuyin() { print(problem) }
     let start = Date()
+    let launch = AppleZhuyinDebugLog.launchUntilNewProcess(previousPIDs: [], limit: 3)
+    if let problem = launch.problem { print(problem) }
     while Date().timeIntervalSince(start) < 3,
           AppleZhuyinDebugLog.appleZhuyinPIDs().isEmpty || !AppleZhuyinDebugLog.isAppleZhuyinEndpointAvailable() {
         Thread.sleep(forTimeInterval: 0.02)

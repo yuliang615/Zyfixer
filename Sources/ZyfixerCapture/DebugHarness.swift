@@ -78,11 +78,12 @@ public enum DebugHarness {
                 print("蘋果注音本來就在跑（編號 \(pids.map(String.init).joined(separator: "、"))），不用叫")
                 exit(0)
             }
-            if let problem = AppleZhuyinDebugLog.askLaunchAgentToLaunchZhuyin() {
+            let deadline = Date().addingTimeInterval(5)
+            let launch = AppleZhuyinDebugLog.launchUntilNewProcess(previousPIDs: [], limit: 5)
+            if launch.newPIDs.isEmpty, let problem = launch.problem {
                 print("叫不起來：\(problem)")
                 exit(1)
             }
-            let deadline = Date().addingTimeInterval(5)
             while Date() < deadline {
                 if !AppleZhuyinDebugLog.appleZhuyinPIDs().isEmpty,
                    AppleZhuyinDebugLog.isAppleZhuyinEndpointAvailable() {

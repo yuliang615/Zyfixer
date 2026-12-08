@@ -120,16 +120,16 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
         result("stopped", "撤回前備份失敗，這次不還原。", backup: newest, writeTime: last.when); return
     }
     print("撤回前先把現在的詞庫和學習資料備份到 \(safety)。")
-    let oldPids = AppleZhuyinDebugLog.appleZhuyinPIDs()
+    var oldPids = AppleZhuyinDebugLog.appleZhuyinPIDs()
     print("放回備份（會重開蘋果注音一次，大約零點二秒沒有輸入法）⋯⋯")
     let restartBegan = Date()
     var restoreError: String?
-    do { try restore(backup: restoreFrom, lex: realLex, lm: realLM) } catch {
+    do { try restore(backup: restoreFrom, lex: realLex, lm: realLM, killed: &oldPids) } catch {
         restoreError = error.localizedDescription
         let msg = "⚠ 放回備份時出錯（\(error.localizedDescription)），改把撤回前的那一份放回去⋯⋯"
         print(msg)
         writeQuietly(msg + "\n", to: STDERR_FILENO)
-        do { try restore(backup: safety, lex: realLex, lm: realLM) } catch {
+        do { try restore(backup: safety, lex: realLex, lm: realLM, killed: &oldPids) } catch {
             let again = "⚠ 撤回前的那一份也放不回去（\(error.localizedDescription)）。"
             print(again)
             writeQuietly(again + "\n", to: STDERR_FILENO)
