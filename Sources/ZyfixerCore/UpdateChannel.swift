@@ -37,7 +37,8 @@ public enum UpdateChannel {
 
     /// A new version the scheduled background check found. Sparkle's window is not brought up for it, because it would
     /// come in front of whatever the user is typing in; the menu bar and the window show it quietly instead, until the
-    /// user asks for it ("更新到⋯") or the update session ends. Written only by the long-running program.
+    /// user asks for updates and sees the newest version, or a later check finds nothing newer. Written only by the
+    /// long-running program.
     public static func availableUpdate(runDir: String) -> String? {
         let file = (runDir as NSString).appendingPathComponent(Phase2Files.availableUpdate)
         guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }

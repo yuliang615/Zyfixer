@@ -12,8 +12,9 @@ import ZyfixerUI
 ///   nothing should be thrown at the user, but the log must keep everything).
 /// - A check that runs on its own in the background never shows anything when it fails; Sparkle calls the error alert
 ///   only when the user knows an update is going on (SPUUserDriver.h), and every failure is logged by the delegate.
-/// - A new version that check finds is not put on screen either (ScheduledUpdateReminder): the menu bar and the window
-///   show it quietly, and Sparkle's window comes up when the user asks for it.
+/// - A new version that check finds is not put on screen either: it is noted for the menu bar and the window, and that
+///   session ends there (PlainErrorsUserDriver.showUpdateFound). Asking for updates always reads the feed again
+///   (checkNow), so it shows the newest version even when a newer one came out after the scheduled check.
 /// - Before Sparkle replaces the app it waits for the first running process of the app to quit, then installs and opens
 ///   the new one (InstallerProgressAppController.m). Four processes of this app run at once, so the delegate holds the
 ///   install back until this program has closed the window and the collector and finished its usual clean-up (which
@@ -23,9 +24,10 @@ enum AppUpdater {
     private static var updater: SPUUpdater?
     private static var userDriver: PlainErrorsUserDriver?
     private static let updaterDelegate = UpdaterDelegate()
-    /// Held here: the standard driver keeps its delegate weakly.
-    private static let reminder = ScheduledUpdateReminder()
     private static var runDir: String?
+    /// The user asked for updates while Sparkle was still in another session, which it does not let a new check start
+    /// in; the check starts the moment Sparkle reports that session ended (UpdaterDelegate). Main thread.
+    private static var checkWhenSessionEnds = false
 
     /// Set by Phase2App: closes the window and the collector, runs the clean-up, then calls the closure it is given on the
     /// main thread. The process itself stays until Sparkle asks it to quit.
@@ -63,7 +65,7 @@ enum AppUpdater {
         // Left by an earlier run: that update session ended with it.
         UpdateChannel.setAvailableUpdate(nil, runDir: runDir)
         let host = Bundle.main
-        let driver = PlainErrorsUserDriver(standard: SPUStandardUserDriver(hostBundle: host, delegate: reminder))
+        let driver = PlainErrorsUserDriver(standard: SPUStandardUserDriver(hostBundle: host, delegate: nil))
         let made = SPUUpdater(hostBundle: host, applicationBundle: host, userDriver: driver, delegate: updaterDelegate)
         do {
             try made.start()
@@ -79,7 +81,9 @@ enum AppUpdater {
             + "更新來源 \(made.feedURL?.absoluteString ?? "（沒有）")，自動檢查\(made.automaticallyChecksForUpdates ? "開著" : "關著")。")
     }
 
-    /// The menu bar's "檢查更新⋯" or the settings page's "檢查更新". Main thread.
+    /// The menu bar's "檢查更新⋯" (or "更新到 x⋯") and the settings page's "檢查更新". The answer always comes from reading
+    /// the feed now: SPUUpdater.checkForUpdates only brings up the window of a session that is still open (SPUUpdater.m),
+    /// so a session from before is ended or waited for first. Main thread.
     static func checkNow() {
         guard let updater, let userDriver else {
             log("按了檢查更新，但更新元件沒有在跑（看上面它沒啟動的原因）。")
@@ -87,8 +91,44 @@ enum AppUpdater {
             return
         }
         log("按了檢查更新。")
+        if checkWhenSessionEnds {
+            log("上一輪一結束就會檢查，這次不另外做。")
+            return
+        }
+        if userDriver.hasUnansweredUpdateWindow {
+            // A version window from an earlier check, left open: the feed may have a newer version by now. Closing it
+            // ends that session; the check starts when Sparkle reports the end.
+            checkWhenSessionEnds = true
+            userDriver.closeUnansweredUpdateWindow()
+            return
+        }
+        if userDriver.isCheckingFromUser || userDriver.isInstalling {
+            // Reading the feed, downloading or ready to install: that window comes up again, nothing is stopped.
+            userDriver.showUpdateInFocus()
+            return
+        }
+        if updater.sessionInProgress {
+            // A scheduled check, or Sparkle working out when the next one is due.
+            checkWhenSessionEnds = true
+            log("背景正在檢查，等它結束就檢查。")
+            return
+        }
+        startUserCheck()
+    }
+
+    private static func startUserCheck() {
+        guard let updater, let userDriver else { return }
         userDriver.userStartedCheck()
         updater.checkForUpdates()
+    }
+
+    /// Sparkle ended a session, or finished working out when the next scheduled check is due: a check the user asked for
+    /// meanwhile starts now. Main thread.
+    static func startCheckUserAskedFor(after what: String) {
+        guard checkWhenSessionEnds else { return }
+        checkWhenSessionEnds = false
+        log("\(what)，接著做剛才按的檢查更新。")
+        startUserCheck()
     }
 
     /// The settings page's "自動檢查更新" switch. Sparkle keeps the choice in the user defaults. Main thread.
@@ -137,6 +177,14 @@ private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
         AppUpdater.log("沒有新版：\(AppUpdater.describe(error))")
+        // The feed was read and has nothing newer (a failed read does not come here): a version noted before is gone.
+        AppUpdater.noteAvailableUpdate(nil)
+    }
+
+    func updater(_ updater: SPUUpdater, willScheduleUpdateCheckAfterDelay delay: TimeInterval) {
+        AppUpdater.log("下一次背景檢查排在 \(Int(delay / 60)) 分鐘後。")
+        // Sparkle starts its timer after this returns (SPUUpdater.m), so the check starts on the next turn of the queue.
+        DispatchQueue.main.async { AppUpdater.startCheckUserAskedFor(after: "背景檢查排好了") }
     }
 
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
@@ -199,52 +247,40 @@ private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
         }
         AppUpdater.log("一輪結束（\(kind)）：\(error.map(AppUpdater.describe) ?? "沒有錯誤")")
         if let error { AppUpdater.installDidNotHappen(AppUpdater.describe(error)) }
+        // Sparkle allows a new session from here and then skips scheduling one of its own (SPUUpdater.m).
+        AppUpdater.startCheckUserAskedFor(after: "上一輪結束了")
     }
 }
 
-/// Sparkle's standard driver brings a version the scheduled check found up in front at once when the app was launched
-/// recently or the Mac has been idle, and puts it behind other apps otherwise (SPUStandardUserDriverDelegate.h); this
-/// app runs in the background and starts at login, so either way it would land while the user is typing. Measured on
-/// 27.3 (2026-12-05): the moment the check found a version, the process hosting Sparkle was made frontmost. So the
-/// driver shows nothing for it ("gentle reminders" in Sparkle's terms): the version is noted for the menu bar and the
-/// window, and asking for updates there calls SPUUpdater.checkForUpdates, which brings this same update up in front.
-private final class ScheduledUpdateReminder: NSObject, SPUStandardUserDriverDelegate {
-    var supportsGentleScheduledUpdateReminders: Bool { true }
-
-    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem,
-                                                              andInImmediateFocus immediateFocus: Bool) -> Bool {
-        false
-    }
-
-    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
-                                                   state: SPUUserUpdateState) {
-        guard !handleShowingUpdate else { return }
-        AppUpdater.log("背景找到新版 \(update.displayVersionString)，記在選單列和「關於」頁，不跳視窗。")
-        AppUpdater.noteAvailableUpdate(update.displayVersionString)
-    }
-
-    func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
-        AppUpdater.noteAvailableUpdate(nil)
-    }
-
-    func standardUserDriverWillFinishUpdateSession() {
-        AppUpdater.noteAvailableUpdate(nil)
-    }
-}
-
-/// Sparkle's standard windows, except its error and "no new version" alerts, which become one plain sentence each.
-/// Everything else is passed to the standard driver unchanged.
+/// Sparkle's standard windows, except its error and "no new version" alerts, which become one plain sentence each, and
+/// a version found by the scheduled check, which is not shown (showUpdateFound). Everything else is passed to the
+/// standard driver unchanged. Main thread.
 private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
     private let standard: SPUStandardUserDriver
     /// The user said "install" in Sparkle's window: from here on a failure is a failed update, not a failed check.
     private var installing = false
+    /// The user asked for updates and Sparkle is reading the feed (its "checking" window is up).
+    private(set) var isCheckingFromUser = false
+    /// Answers the version window the user asked for and has not answered yet; nil when no such window is open.
+    private var answerOpenUpdateWindow: (() -> Void)?
 
     init(standard: SPUStandardUserDriver) {
         self.standard = standard
     }
 
+    var isInstalling: Bool { installing }
+    var hasUnansweredUpdateWindow: Bool { answerOpenUpdateWindow != nil }
+
     func userStartedCheck() {
         installing = false
+    }
+
+    /// Ends the session of the open version window as "暫緩"; Sparkle then closes the window (dismissUpdateInstallation)
+    /// and reports the end of the session.
+    func closeUnansweredUpdateWindow() {
+        guard let answer = answerOpenUpdateWindow else { return }
+        answerOpenUpdateWindow = nil
+        answer()
     }
 
     static func tell(title: String, text: String) {
@@ -293,15 +329,41 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
     }
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        isCheckingFromUser = true
         NSApp.activate(ignoringOtherApps: true)
         standard.showUserInitiatedUpdateCheck(cancellation: cancellation)
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        // Only when the user asked: a scheduled check that found this is not shown now (ScheduledUpdateReminder).
-        if state.userInitiated { NSApp.activate(ignoringOtherApps: true) }
+        let version = appcastItem.displayVersionString
+        guard state.userInitiated else {
+            // Found by the scheduled check. This app runs in the background and starts at login, and Sparkle's standard
+            // driver would put the window up while the user types (27.3, 2026-12-05: the moment the check found a
+            // version, this process was made frontmost). So nothing is shown: the version is noted for the menu bar and
+            // the window, and the session ends here as "暫緩", which neither skips the version nor keeps the session
+            // open (SPUUIBasedUpdateDriver.m). Kept open, it made "檢查更新" bring up this same version without reading
+            // the feed again (SPUUpdater.m), and held back the next scheduled check until it was answered.
+            AppUpdater.log("背景找到新版 \(version)，記在選單列和「關於」頁，不跳視窗，這一輪到此結束。")
+            AppUpdater.noteAvailableUpdate(version)
+            reply(.dismiss)
+            return
+        }
+        isCheckingFromUser = false
+        // The user sees the newest version now.
+        AppUpdater.noteAvailableUpdate(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        var answered = false
+        answerOpenUpdateWindow = {
+            guard !answered else { return }
+            answered = true
+            AppUpdater.log("新版 \(version) 的視窗還沒回答就又按了檢查更新：結束這一輪，重新讀更新清單。")
+            reply(.dismiss)
+        }
         standard.showUpdateFound(with: appcastItem, state: state) { [weak self] choice in
+            guard !answered else { return }
+            answered = true
+            self?.answerOpenUpdateWindow = nil
             let said: String
             switch choice {
             case .install: said = "安裝"; self?.installing = true
@@ -309,7 +371,7 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
             case .dismiss: said = "暫緩"
             @unknown default: said = "其他（\(choice.rawValue)）"
             }
-            AppUpdater.log("新版 \(appcastItem.displayVersionString) 的視窗按了「\(said)」。")
+            AppUpdater.log("新版 \(version) 的視窗按了「\(said)」。")
             reply(choice)
         }
     }
@@ -325,6 +387,7 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
 
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
         let version = UpdateChannel.shortVersion
+        isCheckingFromUser = false
         AppUpdater.log("告訴使用者已經是最新版本（\(version)）：\(AppUpdater.describe(error))")
         // Sparkle's own "checking…" window would stay behind ours (its standard driver closes it in the method replaced
         // here); the session ends after this anyway.
@@ -334,6 +397,7 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
     }
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        isCheckingFromUser = false
         AppUpdater.log("要讓使用者知道的錯誤（\(installing ? "更新途中" : "檢查時")）：\(AppUpdater.describe(error))")
         standard.dismissUpdateInstallation()
         // Sparkle reports the abort (didAbortWithError) only after the alert is acknowledged; the collector is brought
@@ -397,16 +461,18 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
         standard.showUpdateInstalledAndRelaunched(relaunched, acknowledgement: acknowledgement)
     }
 
-    /// The user asked for updates while one is waiting (e.g. the version the scheduled check found).
+    /// The user asked for updates while Sparkle is reading the feed, downloading or ready to install (AppUpdater.checkNow).
     func showUpdateInFocus() {
-        AppUpdater.log("把等著的更新拉到前面。")
+        AppUpdater.log("把進行中的更新視窗拉到前面。")
         NSApp.activate(ignoringOtherApps: true)
         standard.showUpdateInFocus()
-        AppUpdater.noteAvailableUpdate(nil)
     }
 
+    /// Sparkle ends every session with this.
     func dismissUpdateInstallation() {
         installing = false
+        isCheckingFromUser = false
+        answerOpenUpdateWindow = nil
         standard.dismissUpdateInstallation()
     }
 }
