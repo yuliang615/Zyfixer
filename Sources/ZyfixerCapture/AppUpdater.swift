@@ -22,7 +22,7 @@ import ZyfixerUI
 ///   it is installing and waiting for the app to quit, this program quits by itself and the launcher follows
 ///   (PlainErrorsUserDriver.showInstallingUpdate). Sparkle also asks every process of the app to quit at that point,
 ///   but it finds them with one look at the running applications and does not look again: on 12/09 it sent no quit
-///   request at all in 2 of 16 updates, both programs still running, and the update waited for good with nothing left
+///   request at all in 2 of 15 updates, both programs still running, and the update waited for good with nothing left
 ///   on screen (the one that was logged in full shows that look and nothing after it).
 enum AppUpdater {
     private static var updater: SPUUpdater?
@@ -457,9 +457,13 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
         // The installer has done its second stage and now only waits for the app to quit; this program finished its
         // clean-up before letting Sparkle go, so nothing is left to keep it. Quitting here goes through the same
         // QuitRequestHandler as Sparkle's own quit request, which may still arrive and is then answered "later" once.
+        // Not from a block on the main dispatch queue: terminate: waits for QuitRequestHandler's answer in an inner
+        // event loop, and the main queue runs nothing else until the block it is in returns (1.0.11 waited there for
+        // good whenever Sparkle sent no quit request; seen with Sparkle's helper stopped on purpose, 12/09).
         if !applicationTerminated && AppUpdater.shuttingDownForUpdate {
             AppUpdater.log("收尾已完成，主動結束這一支讓 Sparkle 換版。")
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { NSApp.terminate(nil) }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
 

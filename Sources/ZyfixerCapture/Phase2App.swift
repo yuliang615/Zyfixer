@@ -332,7 +332,15 @@ final class QuitRequestHandler: NSObject, NSApplicationDelegate {
             let why = reason.map { "（原因碼 \(Self.fourCC($0))\(sessionEnding ? "：登入階段要結束" : "")）" } ?? ""
             writeQuietly("收到系統結束要求\(why)，正在關閉除錯開關並收尾。\n", to: STDOUT_FILENO)
         }
-        wrapUp { DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) } }
+        // Answered through the main run loop, not the main dispatch queue: AppKit waits for the answer in an inner
+        // event loop that runs common-mode run loop blocks, while a terminate: called from a block on the main queue
+        // keeps every other main-queue block from running until it returns.
+        wrapUp {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
         return .terminateLater
     }
 
