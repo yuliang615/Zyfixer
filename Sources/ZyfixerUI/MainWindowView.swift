@@ -394,19 +394,30 @@ extension NoticeBar where Actions == EmptyView {
 struct PermissionBanner: View {
     @ObservedObject var model: MainWindowModel
     var body: some View {
+        // Accessibility is turned on in System Settings; the Zhuyin data folder is chosen in a folder panel, as on the
+        // settings page, and System Settings ("完全取用磁碟") only when the system refused the right folder.
+        let folderFeedback = model.accessibility ? model.folderFeedback[.zhuyinData] : nil
         NoticeBar(
             tone: .warning,
             symbol: "lock.shield.fill",
             message: "需要開啟系統權限",
-            detail: model.fromApp
+            detail: folderFeedback?.notice ?? (model.fromApp
                 ? "開啟「\(model.missingPermissionNames.joined(separator: "」和「"))」後，Zyfixer 會自動開始。"
-                : "開啟「\(model.missingPermissionNames.joined(separator: "」和「"))」後，請重開 Zyfixer。"
+                : "開啟「\(model.missingPermissionNames.joined(separator: "」和「"))」後，請重開 Zyfixer。")
         ) {
-            Button("打開系統設定") {
-                openSettings(model.accessibility ? "Privacy_AllFiles" : "Privacy_Accessibility")
+            if !model.accessibility {
+                Button("打開系統設定") { openSettings("Privacy_Accessibility") }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize()
+            } else if folderFeedback?.refused == true {
+                Button("打開系統設定") { openSettings("Privacy_AllFiles") }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize()
+            } else {
+                Button("選擇資料夾") { model.pickFolder(.zhuyinData) }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize()
             }
-            .buttonStyle(SecondaryButtonStyle())
-            .fixedSize()
         }
     }
 }

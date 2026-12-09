@@ -44,11 +44,30 @@ extension LogCollector {
             get { lock.lock(); defer { lock.unlock() }; return keys }
             set { lock.lock(); keys = newValue; lock.unlock() }
         }
+        private var takeBack: (session: Int, keys: Int, events: Int)?
+        /// The tracker gave up on the framing an Enter closed (its counts and the tap's cannot match any more): the tap
+        /// takes that Enter's counts back at its next key, so both count again from there.
+        func takeBack(_ enter: LogDrivenTracker.FramingEnter) {
+            lock.lock(); takeBack = (enter.session, enter.keys, enter.events); lock.unlock()
+        }
+        func takeBackDue() -> (session: Int, keys: Int, events: Int)? {
+            lock.lock(); defer { takeBack = nil; lock.unlock() }
+            return takeBack
+        }
     }
 
     func resetTapFraming() {
         tapKeys = 0; tapEvents = 0; tapEventsSinceEnter = 0
+        tapSession &+= 1
         tapView.framedKeys = 0
+    }
+
+    /// Tap thread, before a key is counted.
+    private func applyFramingTakeBack() {
+        guard let back = tapView.takeBackDue(), back.session == tapSession else { return }
+        tapKeys -= back.keys
+        tapEvents -= back.events
+        if tapKeys == 0 || tapEvents <= 0 { resetTapFraming() } else { tapView.framedKeys = tapKeys }
     }
 
     public func enableFramingGesture() -> String? {
@@ -69,6 +88,7 @@ extension LogCollector {
         tracker.escapePressed = { [weak self] field in self?.letGoFramedWords(in: field, why: "按了 Esc") }
         tracker.compositionEnded = { [weak self] field in self?.letGoFramedWords(in: field, why: "沒有按 Enter 送出") }
         tracker.framedWordRefused = { [weak self] reason, keys, kind in self?.recordRefusedFraming(reason, keys: keys, kind: kind) }
+        tracker.framingAbandoned = { [weak self] enter in self?.tapView.takeBack(enter) }
         tracker.isSecureInputOn = { IsSecureEventInputEnabled() }
         log.write("框選造詞已啟用", [:])
         return nil
@@ -150,7 +170,7 @@ extension LogCollector {
              .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             return pass
         case .keyDown:
-            break
+            applyFramingTakeBack()
         default:
             resetTapFraming()
             return pass
@@ -173,7 +193,7 @@ extension LogCollector {
                 || flags.contains(.maskNumericPad) || flags.contains(.maskHelp) || flags.contains(.maskSecondaryFn)
             let passEventThrough = core.panelOpen && !flagsVisibleToApple
             let enter = LogDrivenTracker.FramingEnter(keys: tapKeys, events: tapEvents, time: Date().timeIntervalSince1970,
-                                           swallowed: !passEventThrough)
+                                           swallowed: !passEventThrough, session: tapSession)
             if passEventThrough {
                 resetTapFraming()
                 tapView.expect(panelOpen: false, at: enter.time)

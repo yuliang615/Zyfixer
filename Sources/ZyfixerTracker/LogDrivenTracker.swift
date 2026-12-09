@@ -309,6 +309,8 @@ public final class LogDrivenTracker {
 
     public var framedWordTaken: ((FramedWord) -> Void)?
     public var framedWordRefused: ((String, Int, FramingRefusalKind) -> Void)?
+    /// A swallowed Enter's framing was given up (settleFramingEnter): the tap takes its counts back.
+    public var framingAbandoned: ((FramingEnter) -> Void)?
     var framing: Framing?
     var pendingFramingEnter: FramingEnter?
     var framingEndedByEnter: (framing: Framing, time: Double)?

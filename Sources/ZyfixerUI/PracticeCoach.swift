@@ -31,6 +31,15 @@ public enum PracticeLesson: String, CaseIterable, Equatable, Identifiable {
         return marked == global ? .globalToHealed : .healedToGlobal
     }
 
+    /// The same, for what the user typed in the practice field: only a composition that reads ㄑㄩㄢˊ ㄩˋ says which
+    /// lesson it is. A wrong tone (全魚) says nothing, or correcting one character afterwards would land straight on the
+    /// target of a lesson flipped by the mistake. `zhuyin` is the collector's reading of this same composition, or empty.
+    static func judged(typed marked: String, zhuyin: String) -> PracticeLesson? {
+        guard let lesson = judged(firstComposed: marked) else { return nil }
+        let expected = reading.split(separator: " ").map { PracticeCoach.normalizedSyllable(String($0)) }
+        return PracticeCoach.syllables(marked: marked, zhuyin: zhuyin) == expected ? lesson : nil
+    }
+
     var wrong: String {
         switch self {
         case .healedToGlobal: return Self.healed
@@ -182,7 +191,7 @@ enum PracticeCoach {
         }
     }
 
-    private static func normalizedSyllable(_ raw: String) -> String {
+    static func normalizedSyllable(_ raw: String) -> String {
         String(raw.unicodeScalars.filter { $0 != "ˉ" && !CharacterSet.whitespacesAndNewlines.contains($0) })
     }
 
@@ -197,11 +206,15 @@ enum PracticeCoach {
     }
 
     private static func syllables(for s: PracticeSnapshot) -> [String] {
-        let fromStatus = s.zhuyin
+        syllables(marked: s.marked, zhuyin: s.zhuyin)
+    }
+
+    static func syllables(marked: String, zhuyin: String) -> [String] {
+        let fromStatus = zhuyin
             .split(whereSeparator: { $0.isWhitespace })
             .map { normalizedSyllable(String($0)) }
             .filter { !$0.isEmpty }
-        let chars = Array(s.marked)
+        let chars = Array(marked)
         if fromStatus.count == chars.count {
             return fromStatus
         }

@@ -79,7 +79,10 @@ public func undoLastApply(runDir: String, dryRun: Bool) {
         case .success:
             break
         case .failure(let e):
-            print("⚠ 讀不出新詞表裡哪些詞移除過（\(e.why)），那一次加入之後移除的新詞，放回備份之後可能又出現在選字視窗。")
+            // Same as the lexicon above: without knowing which new words were removed since, putting the backup back
+            // would bring them back to the candidate window.
+            print("讀不出新詞表裡哪些詞移除過（\(e.why)），比對不出那一次之後移除了哪些新詞，這次不還原。")
+            result("busy", "讀不出現在的新詞表，這次不還原。", backup: newest, writeTime: last.when); return
         }
     }
     let bkLex = restoreFrom + "/" + UserDictionaryStore.lexiconInBackup

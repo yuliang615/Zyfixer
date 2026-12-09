@@ -118,10 +118,21 @@ struct ConnectionGate: Equatable {
             round = nil
             dropped = true
         }
-        let reopened: Outcome = dropped && !isClosed ? .open(why: "焦點換走，先前停用了蘋果注音的那一輪不再等") : .none
+        // The wait was for the program that had the focus; once the focus is elsewhere it is not that program's keys being
+        // held, so the wait ends here (it starts again if the focus comes back and that program still has not connected).
+        var leftWait = false
+        if let w = focusWait, w.pid != pid {
+            focusWait = nil
+            leftWait = true
+        }
         guard hasObservedLogSignals, restartSeen, !restarting, round == nil,
-              !connectedPIDs.contains(pid), !skippedPIDs.contains(pid) else { return reopened }
-        if focusWait?.pid == pid { return reopened }
+              !connectedPIDs.contains(pid), !skippedPIDs.contains(pid) else {
+            if isClosed { return .none }
+            if dropped { return .open(why: "焦點換走，先前停用了蘋果注音的那一輪不再等") }
+            if leftWait { return .open(why: "焦點換到已經接好的程式，不再等先前那個程式") }
+            return .none
+        }
+        if focusWait?.pid == pid { return .none }
         counter += 1
         focusWait = (pid, counter)
         return .none

@@ -87,7 +87,7 @@ enum AppUpdater {
     static func checkNow() {
         guard let updater, let userDriver else {
             log("按了檢查更新，但更新元件沒有在跑（看上面它沒啟動的原因）。")
-            PlainErrorsUserDriver.tell(title: "更新失敗", text: "這次更新沒有完成，原本的 Zyfixer 不受影響，請稍後再試。")
+            PlainErrorsUserDriver.show(title: "更新失敗", text: "這次更新沒有完成，原本的 Zyfixer 不受影響，請稍後再試。")
             return
         }
         log("按了檢查更新。")
@@ -283,17 +283,12 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
         answer()
     }
 
-    static func tell(title: String, text: String) {
-        let alert = plainAlert(title: title, text: text)
-        NSApp.activate(ignoringOtherApps: true)
-        alert.window.orderFrontRegardless()
-        alert.runModal()
-    }
-
-    /// Like tell, but returns at once and calls `closed` when "好" is pressed. For a failure after the clean-up stopped
-    /// the collector: bringing it back needs the main queue, which a modal alert run from Sparkle's callback (itself a
-    /// main-queue block) holds until the alert is closed (measured 12/07: no collector until "好" was pressed).
-    static func show(title: String, text: String, closed: @escaping () -> Void) {
+    /// Puts up an alert and returns at once; `closed` runs when "好" is pressed. Never modal: a modal alert run from
+    /// Sparkle's callback (itself a main-queue block) holds the main queue until it is closed (measured 12/07: no collector
+    /// until "好" was pressed), and the writing loop waits on the main queue (Phase2Loop.composingNow). An alert still up
+    /// from before is closed first, so pressing "檢查更新" again does not pile them up.
+    static func show(title: String, text: String, closed: @escaping () -> Void = {}) {
+        AlertCloser.closeAll()
         let alert = plainAlert(title: title, text: text)
         let closer = AlertCloser(alert: alert, closed: closed)
         alert.buttons.first?.target = closer
@@ -392,7 +387,7 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
         // Sparkle's own "checking…" window would stay behind ours (its standard driver closes it in the method replaced
         // here); the session ends after this anyway.
         standard.dismissUpdateInstallation()
-        Self.tell(title: "已經是最新版本", text: "Zyfixer \(version) 是目前的最新版本。")
+        Self.show(title: "已經是最新版本", text: "Zyfixer \(version) 是目前的最新版本。")
         acknowledgement()
     }
 
@@ -408,13 +403,13 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
                                                 || e.code == Int(SUError.runningFromDiskImageError.rawValue)) {
             // Opened straight from where it was downloaded (macOS runs it from a hidden copy): Sparkle cannot replace
             // that copy (SPUBasicUpdateDriver.m). Only moving the app fixes it, so that is what this says.
-            Self.tell(title: "無法更新", text: "Zyfixer 目前不是從「應用程式」資料夾打開的，無法直接更新。請先結束 Zyfixer，把它拖進「應用程式」資料夾再重開。")
+            Self.show(title: "無法更新", text: "Zyfixer 目前不是從「應用程式」資料夾打開的，無法直接更新。請先結束 Zyfixer，把它拖進「應用程式」資料夾再重開。")
         } else if installing {
             installing = false
             Self.show(title: "更新失敗", text: "這次更新沒有完成，原本的 Zyfixer 不受影響，請稍後再試。", closed: acknowledgement)
             return
         } else {
-            Self.tell(title: "無法檢查更新", text: "現在連不上更新伺服器，請確認網路後再試。")
+            Self.show(title: "無法檢查更新", text: "現在連不上更新伺服器，請確認網路後再試。")
         }
         installing = false
         acknowledgement()
@@ -492,5 +487,10 @@ private final class AlertCloser: NSObject {
         alert.window.orderOut(nil)
         Self.open.removeAll { $0 === self }
         closed()
+    }
+
+    static func closeAll() {
+        let all = open   // close() takes each one out of `open`
+        all.forEach { $0.close() }
     }
 }

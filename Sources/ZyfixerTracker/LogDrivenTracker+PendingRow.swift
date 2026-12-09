@@ -1,4 +1,5 @@
 import Foundation
+import ZyfixerApple
 
 /// The end of the user's last trusted commit (the syllables after its last punctuation, trailing punctuation left out) and
 /// the Apple Zhuyin process that took it. Apple keeps the lexicon row of that stretch in memory until its next analysis.
@@ -52,6 +53,21 @@ extension LogDrivenTracker {
     /// waits for the composition to end before it restarts Apple Zhuyin.
     public func currentPendingLiveCommit() -> PendingLiveCommit? {
         guard let group = currentGroup else { return pendingLiveCommit }
+        if group.stage == .collecting, waitsForNoHandledLine(group.Event.isMatch) {
+            // A field being activated (clicking into another field right after the second Enter) and the like: no
+            // "handled" line comes for it, so it stays collecting until the next event. Feeding it early would leave the
+            // lines still to come for it (the app's bundle id, cursor and context answers) out of the group, so it is
+            // read as it stands: the previous group is flushed already and set `pendingLiveCommit`; only a commit or a
+            // converted composition in this event's lines so far changes that.
+            for line in group.lines {
+                switch line {
+                case .commit: return nil
+                case .composition(let t, _) where Self.hasConvertedComposition(t) && group.field?.notZhuyinLayout == nil: return nil
+                default: break
+                }
+            }
+            return pendingLiveCommit
+        }
         guard group.stage == .fed else { return nil }
         let field = group.field
         if let field, field.startedBeforeCapture || field.mayHaveStartedBeforeCapture { return nil }
@@ -69,5 +85,14 @@ extension LogDrivenTracker {
             result = Self.liveCommit(after: checked(resolved.segment), pid: appleZhuyinPID)
         }
         return result
+    }
+
+    /// Events Apple logs no "handled" line for and that do not ask Apple to commit: their group is fed only when the next
+    /// event starts. A commit request is left out: what it commits shows only once it is fed (feedReadyEmptyGroupIfNeeded).
+    func waitsForNoHandledLine(_ e: AppleZhuyinDebugLog.Event) -> Bool {
+        switch e {
+        case .keyEvent, .mouseDown, .commitRequested: return false
+        default: return true
+        }
     }
 }

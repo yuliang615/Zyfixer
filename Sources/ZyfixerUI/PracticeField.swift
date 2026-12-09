@@ -268,11 +268,19 @@ final class PracticeTextView: NSTextView {
         panel.statusArrived(panelOpen: panelOpen, logReadUpTo: logReadUpTo)
     }
 
+    /// The composition this view asked the input method to drop (resetCompositionAndText). Apple's Zhuyin answers a
+    /// discard by committing it, later and through insertText; that text is not the user's.
+    private var discardedMarked: String?
+    private var discarding = false
+
     func resetCompositionAndText() {
         framing.reset()
         panel.compositionEnded()
+        discardedMarked = currentMarked.isEmpty ? nil : currentMarked
+        discarding = true
         inputContext?.discardMarkedText()
         unmarkText()
+        discarding = false
         string = ""
         currentMarked = ""
         cursorInMarked = 0
@@ -533,14 +541,34 @@ final class PracticeTextView: NSTextView {
         let rawLoc = selectedRange.location == NSNotFound ? nsPlain.length : selectedRange.location
         cursorInMarked = plain.isEmpty ? 0 : min(max(0, rawLoc), nsPlain.length)
         currentMarked = plain
-        if plain.isEmpty { framing.reset() }
+        if plain.isEmpty { framing.reset() } else { discardedMarked = nil }
         paintFramed()
         reportComposition()
     }
 
+    /// The input method committing the composition this view discarded: it arrives before anything typed after the reset.
+    private func isDiscardedCompositionComingBack(_ committed: String) -> Bool {
+        defer { discardedMarked = nil }
+        return discarding || Self.isCommitOfDiscarded(committed, discarded: discardedMarked)
+    }
+
+    /// Whether `committed` is (the start of) the discarded composition: Zhuyin symbols not yet a syllable may be left out.
+    static func isCommitOfDiscarded(_ committed: String, discarded: String?) -> Bool {
+        guard let discarded, !committed.isEmpty else { return false }
+        return discarded.hasPrefix(committed)
+    }
+
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        super.insertText(string, replacementRange: replacementRange)
         let committed = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if isDiscardedCompositionComingBack(committed) {
+            framing.reset()
+            currentMarked = ""
+            cursorInMarked = 0
+            reportedFramed = ""
+            paintFramed()
+            return
+        }
+        super.insertText(string, replacementRange: replacementRange)
         let capsLock = CapsLockState.isOn
         framing.reset()
         currentMarked = ""

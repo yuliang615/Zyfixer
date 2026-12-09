@@ -27,10 +27,8 @@ final class MainWindowModel: ObservableObject {
     @Published private(set) var contactsReadable = false
     /// Accessibility granted through 27.3's "Choose Apps": trusted, yet no event tap can be created.
     @Published private(set) var accessibilityLimitedToChosenApps = false
-    @Published private(set) var folderPickNotice: String?
-    /// The right folder was chosen but the system still would not let Zyfixer read it: only then is there anything to
-    /// do in System Settings.
-    @Published private(set) var folderPickRefused = false
+    /// What the last "選擇資料夾" of each folder came to, shown under that folder's own row.
+    @Published private(set) var folderFeedback: [PickedFolder: FolderPickFeedback] = [:]
     @Published private(set) var capture: CaptureStatus?
     private var practiceWord: (word: String, reading: String, composing: String, time: Double)?
     private var practicePutAway: Double?
@@ -198,8 +196,13 @@ final class MainWindowModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !permErr.isEmpty {
             problem = permErr
-        } else if running, fm.fileExists(atPath: path(Phase2Files.permissionError)) {
-            try? fm.removeItem(atPath: path(Phase2Files.permissionError))
+        } else if running {
+            // Zyfixer is working, so the permission failure it reported before is over, whether or not its file is still
+            // there.
+            if problem != nil { problem = nil }
+            if fm.fileExists(atPath: path(Phase2Files.permissionError)) {
+                try? fm.removeItem(atPath: path(Phase2Files.permissionError))
+            }
         }
 
         let pretendMissing = preview?.missingPermissions ?? []
@@ -217,6 +220,8 @@ final class MainWindowModel: ObservableObject {
         case .missing: diskAccess = .missing; missing += 1
         }
         contactsReadable = SystemPermissions.contactsReadable()
+        if diskAccess == .granted, folderFeedback[.zhuyinData] != nil { folderFeedback[.zhuyinData] = nil }
+        if contactsReadable, folderFeedback[.contacts] != nil { folderFeedback[.contacts] = nil }
         missingPermissions = missing
         checkPermissionsWhileMissing(missing > 0)
         toastPosition = ToastPosition.read(runDir: runDir)
@@ -287,23 +292,31 @@ final class MainWindowModel: ObservableObject {
 
     enum PickedFolder { case zhuyinData, contacts }
 
+    struct FolderPickFeedback: Equatable {
+        let notice: String
+        /// The right folder was chosen but the system still would not let Zyfixer read it: only then is there anything
+        /// to do in System Settings.
+        let refused: Bool
+    }
+
     /// One click in a folder panel that already shows the right folder. What the system then allows is checked by
     /// opening the folder; when it still refuses, the notice points to Full Disk Access instead.
     func pickFolder(_ which: PickedFolder) {
         let folder = which == .zhuyinData ? SystemPermissions.imeContainerData : SystemPermissions.addressBookFolder
         let probe = which == .zhuyinData ? SystemPermissions.imeContainerLibrary : SystemPermissions.addressBookFolder
         guard FileManager.default.fileExists(atPath: folder) else {
-            folderPickNotice = which == .zhuyinData
-                ? "這台 Mac 還沒用過蘋果注音。請先切到注音打一個字，再回來按「選擇資料夾」。"
-                : "這台 Mac 沒有通訊錄資料，不需要開啟。"
+            folderFeedback[which] = FolderPickFeedback(
+                notice: which == .zhuyinData
+                    ? "這台 Mac 還沒用過蘋果注音。請先切到注音打一個字，再回來按「選擇資料夾」。"
+                    : "這台 Mac 沒有通訊錄資料，不需要開啟。",
+                refused: false)
             return
         }
         let accepted = [folder, probe].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path }
         var message = which == .zhuyinData
             ? "請直接按「允許」，讓 Zyfixer 備份與更新蘋果注音詞庫。"
             : "請直接按「允許」，讓 Zyfixer 認得通訊錄裡的人名。"
-        folderPickNotice = nil
-        folderPickRefused = false
+        folderFeedback[which] = nil
         NSApp.activate(ignoringOtherApps: true)
         // A wrong folder just opens the panel again at the right one; Cancel leaves.
         while true {
@@ -322,8 +335,8 @@ final class MainWindowModel: ObservableObject {
                 continue
             }
             guard SystemPermissions.canList(probe) else {
-                folderPickNotice = "這台 Mac 不接受這個方式，請改到「系統設定」開啟「完全取用磁碟」。"
-                folderPickRefused = true
+                folderFeedback[which] = FolderPickFeedback(notice: "這台 Mac 不接受這個方式，請改到「系統設定」開啟「完全取用磁碟」。",
+                                                           refused: true)
                 return
             }
             SystemPermissions.recordChosenFolder(picked == accepted[1] ? probe : folder)

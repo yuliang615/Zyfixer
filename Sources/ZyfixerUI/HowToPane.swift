@@ -73,6 +73,12 @@ struct HowToPane: View {
         return localMarked
     }
 
+    /// The collector's reading of the practice field's composition, when the status it last wrote is about this same text.
+    private func captureZhuyin(of marked: String) -> String {
+        guard let capture = model.capture, capture.composing == marked else { return "" }
+        return capture.zhuyin
+    }
+
     private var zhuyinNow: String {
         guard fieldFocused, !localMarked.isEmpty else { return "" }
         return model.capture?.zhuyin ?? ""
@@ -725,7 +731,7 @@ struct HowToPane: View {
             onCompositionChange: { marked, cursor, framed in
                 if marked.isEmpty {
                     lessonJudged = false
-                } else if !lessonJudged, let judged = PracticeLesson.judged(firstComposed: marked) {
+                } else if !lessonJudged, let judged = PracticeLesson.judged(typed: marked, zhuyin: captureZhuyin(of: marked)) {
                     lessonJudged = true
                     if practice.lesson != judged {
                         note("練習框打出「\(marked)」，跟出題時蘋果注音的答案不一樣，改練把「\(judged.wrong)」挑成「\(judged.target)」")

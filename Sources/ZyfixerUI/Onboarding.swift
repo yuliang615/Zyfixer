@@ -182,13 +182,13 @@ struct OnboardingView: View {
             }
             .padding(.vertical, 14)
 
-            if model.diskAccess != .granted, let notice = model.folderPickNotice {
+            if model.diskAccess != .granted, let feedback = model.folderFeedback[.zhuyinData] {
                 HStack(alignment: .center, spacing: 10) {
-                    Text(notice)
+                    Text(feedback.notice)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     // Only when the right folder was chosen and the system still refused it.
-                    if model.folderPickRefused {
+                    if feedback.refused {
                         Button("打開系統設定") {
                             openedDiskSettings = true
                             openSettings("Privacy_AllFiles")

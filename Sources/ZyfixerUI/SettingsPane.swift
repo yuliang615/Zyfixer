@@ -177,14 +177,15 @@ struct SettingsPane: View {
                 rowDivider
                 folderRow(title: "注音詞庫資料夾", why: "備份與更新蘋果注音詞庫。",
                           granted: model.diskAccess == .granted) { model.pickFolder(.zhuyinData) }
-                if model.diskAccess != .granted, let notice = model.folderPickNotice {
-                    row(notice) {
-                        actionButton("打開系統設定", systemImage: "gearshape") { openSettings("Privacy_AllFiles") }
-                    }
+                if model.diskAccess != .granted, let feedback = model.folderFeedback[.zhuyinData] {
+                    folderFeedbackRow(feedback)
                 }
                 rowDivider
                 folderRow(title: "通訊錄人名候選（選用）", why: "讓注音引擎認得通訊錄裡的人名，未開啟不影響一般記詞。",
                           granted: model.contactsReadable) { model.pickFolder(.contacts) }
+                if !model.contactsReadable, let feedback = model.folderFeedback[.contacts] {
+                    folderFeedbackRow(feedback)
+                }
             }
         }
         .padding(.bottom, expanded ? 6 : 16)
@@ -294,6 +295,22 @@ struct SettingsPane: View {
         formatter.allowedUnits = [.useKB, .useMB]
         formatter.countStyle = .file
         return "\(model.diagnosticLogCount) 份（\(formatter.string(fromByteCount: model.diagnosticLogBytes))）"
+    }
+
+    /// What the last "選擇資料夾" of the row above came to; System Settings only when the system refused the right folder.
+    private func folderFeedbackRow(_ feedback: MainWindowModel.FolderPickFeedback) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            Text(feedback.notice)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            if feedback.refused {
+                actionButton("打開系統設定", systemImage: "gearshape") { openSettings("Privacy_AllFiles") }
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 8)
     }
 
     private func folderRow(title: String, why: String, granted: Bool, pick: @escaping () -> Void) -> some View {

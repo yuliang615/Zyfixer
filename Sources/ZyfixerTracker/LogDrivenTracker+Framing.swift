@@ -76,8 +76,10 @@ extension LogDrivenTracker {
         public let events: Int
         public let time: Double
         public let swallowed: Bool
-        public init(keys: Int, events: Int, time: Double, swallowed: Bool) {
-            self.keys = keys; self.events = events; self.time = time; self.swallowed = swallowed
+        /// The tap's framing round this Enter closed (LogCollector.tapSession).
+        public let session: Int
+        public init(keys: Int, events: Int, time: Double, swallowed: Bool, session: Int = 0) {
+            self.keys = keys; self.events = events; self.time = time; self.swallowed = swallowed; self.session = session
         }
     }
 
@@ -219,8 +221,15 @@ extension LogDrivenTracker {
         let stillFraming = framing != nil
         framing = nil
         var recordedNow = false
+        // The swallowed Enter left both sides out of step for good (counts that differ, a key missed while framing, a
+        // framing never seen): the framing is not kept, and the tap takes this Enter's counts back, so the next Shift
+        // and arrow starts a new frame on both sides. A frame refused for what it covers (too short, half a segment) is
+        // kept, so one more Shift and arrow and Enter fixes it.
+        var abandoned = false
         defer {
-            if stillFraming, enter.swallowed, var kept = f, kept.inComposition {
+            if abandoned {
+                framingAbandoned?(enter)
+            } else if stillFraming, enter.swallowed, var kept = f, kept.inComposition {
                 kept.eventsAtLastEnter = kept.events
                 kept.recordedWord = kept.recordedWord || recordedNow
                 framing = kept
@@ -235,18 +244,22 @@ extension LogDrivenTracker {
             return
         }
         guard let f else {
+            abandoned = true
             refuseFramedWord("紀錄缺少框選按鍵", keys: enter.keys)
             return
         }
         if !f.inComposition {
+            abandoned = true
             refuseFramedWord("非組字狀態，未記詞", keys: enter.keys, kind: .notFramed)
             return
         }
         if f.keys != enter.keys || f.events != enter.events {
+            abandoned = true
             refuseFramedWord("框選次數對不上（監聽 \(enter.keys)/\(enter.events)，紀錄 \(f.keys)/\(f.events)）", keys: enter.keys)
             return
         }
         if let reason = f.refusal {
+            abandoned = true
             refuseFramedWord(reason, keys: enter.keys, kind: f.refusalKind)
             return
         }

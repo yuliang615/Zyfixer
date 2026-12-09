@@ -601,7 +601,16 @@ extension LogDrivenTracker {
         }
         if let thatCopy {
             let ourSide = thatCopy.mirrorController.composedText, appleSide = thatCopy.appleComposition
-            if ourSide == appleSide { appendItem("組字區一樣") } else {
+            if ourSide == appleSide {
+                appendItem("組字區一樣")
+                if appleSide.isEmpty, thatCopy.divergedInSegment != nil {
+                    // Both sides deleted to nothing without a commit: the stretch that went out of sync is gone, so
+                    // what is typed next is a new stretch (as when Apple alone ends up empty, below).
+                    thatCopy.syllableList = []
+                    thatCopy.divergedInSegment = nil
+                    appendItem("對齊：兩邊都刪光，分岔標記清掉")
+                }
+            } else {
                 appendItem("組字區不一樣")
                 if thatCopy.divergedInSegment == nil {
                     thatCopy.divergedInSegment = "組字區分岔過：我們是「\(ourSide)」、蘋果是「\(appleSide)」"

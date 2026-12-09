@@ -533,6 +533,8 @@ public final class LogCollector {
     var tapKeys = 0
     var tapEvents = 0
     var tapEventsSinceEnter = 0
+    /// Goes up at every reset of the tap's framing counts (tap thread only); an Enter carries it (FramingEnter.session).
+    var tapSession = 0
     var lastFramedRecordKey: String?
     lazy var heldKeys: HeldKeys = {
         let held = HeldKeys()
