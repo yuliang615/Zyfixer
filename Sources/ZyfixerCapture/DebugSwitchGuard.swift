@@ -66,9 +66,7 @@ enum DebugSwitchGuard {
             say("登入階段要結束了（登出、重新開機或關機）：蘋果注音會跟著結束，不用重開它。")
             exit(0)
         }
-        // Reading the focused field needs a window server connection: before it, the first read fails at once with
-        // kAXErrorCannotComplete (measured 12/07), and a guard that cannot tell restarts and cuts what is composed.
-        NSApplication.shared.setActivationPolicy(.accessory)
+        var connectedToWindowServer = false
         while true {
             if DebugSwitchHolder.holder() != nil {
                 // A new collector that turned the switch on looks after it from here.
@@ -81,6 +79,15 @@ enum DebugSwitchGuard {
             }
             say("抓字程式結束了，蘋果注音的除錯紀錄還開著：先把開關關掉，等沒有人在組字再重開蘋果注音。")
             AppleZhuyinDebugLog.turnSwitchSettingOffNow()
+            // Reading the focused field needs a window server connection: before it, the first read fails at once with
+            // kAXErrorCannotComplete (measured 12/07), and a guard that cannot tell restarts and cuts what is composed.
+            // Made only here, when there is work to do: it also adds this process to the app's running applications,
+            // and a usual quit or update ends the guard before this point, so the list does not change once more while
+            // the app quits (Sparkle reads it then to find whom to ask to quit; see AppUpdater).
+            if !connectedToWindowServer {
+                NSApplication.shared.setActivationPolicy(.accessory)
+                connectedToWindowServer = true
+            }
             if !AppleZhuyinDebugLog.waitUntilNobodyComposes(alsoWaitFor: AppleZhuyinDebugLog.appsLeftComposing()) {
                 say("看不出輸入框裡有沒有正在組的字，照樣重開。")
             }

@@ -18,8 +18,12 @@ import ZyfixerUI
 /// - Before Sparkle replaces the app it waits for the first running process of the app to quit, then installs and opens
 ///   the new one (InstallerProgressAppController.m). Four processes of this app run at once, so the delegate holds the
 ///   install back until this program has closed the window and the collector and finished its usual clean-up (which
-///   waits until nobody is composing before it restarts Apple Zhuyin); only then is Sparkle let go, and every process
-///   left quits at once when Sparkle asks.
+///   waits until nobody is composing before it restarts Apple Zhuyin); only then is Sparkle let go. Once Sparkle reports
+///   it is installing and waiting for the app to quit, this program quits by itself and the launcher follows
+///   (PlainErrorsUserDriver.showInstallingUpdate). Sparkle also asks every process of the app to quit at that point,
+///   but it finds them with one look at the running applications and does not look again: on 12/09 it sent no quit
+///   request at all in 2 of 16 updates, both programs still running, and the update waited for good with nothing left
+///   on screen (the one that was logged in full shows that look and nothing after it).
 enum AppUpdater {
     private static var updater: SPUUpdater?
     private static var userDriver: PlainErrorsUserDriver?
@@ -30,7 +34,7 @@ enum AppUpdater {
     private static var checkWhenSessionEnds = false
 
     /// Set by Phase2App: closes the window and the collector, runs the clean-up, then calls the closure it is given on the
-    /// main thread. The process itself stays until Sparkle asks it to quit.
+    /// main thread. The process itself stays until Sparkle reports it is installing (then it quits by itself).
     static var shutDownBeforeInstall: ((_ proceed: @escaping () -> Void) -> Void)?
     /// Set by Phase2App: starts the collector again (quietly) after an update that was let through the clean-up did not
     /// get installed. Main thread.
@@ -47,8 +51,8 @@ enum AppUpdater {
 
     private static let shuttingDownLock = NSLock()
     private static var shuttingDownValue = false
-    /// True from the moment the install was let through the clean-up: the program must not end by itself any more
-    /// (Sparkle ends it), and nothing it does on the way out may restart anything.
+    /// True from the moment the install was let through the clean-up: the program must not end on its own account any
+    /// more (it quits once Sparkle reports it is installing), and nothing it does on the way out may restart anything.
     static var shuttingDownForUpdate: Bool {
         get { shuttingDownLock.lock(); defer { shuttingDownLock.unlock() }; return shuttingDownValue }
         set { shuttingDownLock.lock(); shuttingDownValue = newValue; shuttingDownLock.unlock() }
@@ -450,6 +454,13 @@ private final class PlainErrorsUserDriver: NSObject, SPUUserDriver {
         AppUpdater.log("Sparkle 在安裝（app \(applicationTerminated ? "已經結束" : "還沒結束")）。")
         standard.showInstallingUpdate(withApplicationTerminated: applicationTerminated,
                                       retryTerminatingApplication: retryTerminatingApplication)
+        // The installer has done its second stage and now only waits for the app to quit; this program finished its
+        // clean-up before letting Sparkle go, so nothing is left to keep it. Quitting here goes through the same
+        // QuitRequestHandler as Sparkle's own quit request, which may still arrive and is then answered "later" once.
+        if !applicationTerminated && AppUpdater.shuttingDownForUpdate {
+            AppUpdater.log("收尾已完成，主動結束這一支讓 Sparkle 換版。")
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {

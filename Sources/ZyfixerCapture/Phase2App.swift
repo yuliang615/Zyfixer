@@ -9,8 +9,8 @@ enum Phase2App {
     private static var signalSources: [DispatchSourceSignal] = []
     /// The loop once it is made (permissions given), so an update can run its clean-up before Sparkle takes over.
     private static var currentLoop: Phase2Loop?
-    /// Main thread only. Loops stopped by an update's clean-up: their end never ends the program (Sparkle ends it, or
-    /// the collector is started again when the install did not happen).
+    /// Main thread only. Loops stopped by an update's clean-up: their end never ends the program (it quits once
+    /// Sparkle reports it is installing, or the collector is started again when the install did not happen).
     private static var loopsStoppedForUpdate = Set<ObjectIdentifier>()
     /// Main thread only. True while an update's clean-up runs; an install failure reported meanwhile is taken up when
     /// the clean-up ends, so the collector is never started while the old one is still being stopped.
@@ -181,10 +181,10 @@ enum Phase2App {
             if loop.started { closeWindow(runDir: runDir) }
             DispatchQueue.main.async {
                 if loopsStoppedForUpdate.contains(ObjectIdentifier(loop)) || AppUpdater.shuttingDownForUpdate {
-                    // The loop ended because the update's clean-up stopped the collector. Sparkle quits this process
-                    // when it is ready to install (QuitRequestHandler), and the launcher follows; when the install
-                    // did not happen, the collector is started again instead.
-                    AppUpdater.log(AppUpdater.shuttingDownForUpdate ? "主迴圈收好了，等 Sparkle 結束這一支再換版。"
+                    // The loop ended because the update's clean-up stopped the collector. This process quits once
+                    // Sparkle reports it is installing (AppUpdater), and the launcher follows; when the install did
+                    // not happen, the collector is started again instead.
+                    AppUpdater.log(AppUpdater.shuttingDownForUpdate ? "主迴圈收好了，等 Sparkle 開始安裝再結束這一支。"
                                    : "為了更新停下的主迴圈收好了；這次沒有換版，Zyfixer 照常執行。")
                     return
                 }
