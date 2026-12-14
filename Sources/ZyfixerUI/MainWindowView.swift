@@ -230,6 +230,14 @@ struct AboutPane: View {
         return "1.0.0"
     }
 
+    /// 聯絡我們 opens a small panel with the address first: a Mac with no mail account set up still opens Mail, which
+    /// shows only its account setup and never the address.
+    @State private var showsContactPanel = false
+    @State private var addressCopied = false
+    @State private var mailOpenFailed = false
+    /// The bar at the top of the page after 複製信箱 in the right-click menu.
+    @State private var showsCopiedNotice = false
+
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 32)
@@ -261,37 +269,127 @@ struct AboutPane: View {
             .multilineTextAlignment(.center)
             .padding(.bottom, 24)
             Spacer(minLength: 32)
-            VStack(spacing: 6) {
-                // Opens in the browser; Zyfixer itself still connects only to check for updates.
-                AboutLinkButton(title: "GitHub", url: Self.githubURL)
-                Text(model.updatesAvailable ? "本機運作，僅在檢查更新時連網。" : "本機運作，不連網。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
+            HStack(spacing: 14) {
+                // Both open outside Zyfixer (the browser, the mail program); Zyfixer itself connects only to check
+                // for updates.
+                AboutLinkButton(title: "GitHub", trailingSymbol: "arrow.up.right", help: Self.githubURL.absoluteString) {
+                    NSWorkspace.shared.open(Self.githubURL)
+                }
+                AboutLinkButton(title: "聯絡我們", leadingSymbol: "envelope", help: Self.contactAddress) {
+                    addressCopied = false
+                    mailOpenFailed = false
+                    showsContactPanel.toggle()
+                }
+                .contextMenu {
+                    Button("複製信箱") {
+                        copyAddress()
+                        showsCopiedNotice = true
+                    }
+                }
+                .popover(isPresented: $showsContactPanel, arrowEdge: .top) { contactPanel }
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, 14)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Over the page, not in it, so the centred icon and name do not jump when the bar comes and goes.
+        .overlay(alignment: .top) {
+            if showsCopiedNotice {
+                NoticeBar(tone: .info, message: "已複製 \(Self.contactAddress)", onClose: { showsCopiedNotice = false })
+                    .padding(.horizontal, 24)
+                    .padding(.top, model.problem == nil ? 8 : 0)
+            }
+        }
+    }
+
+    /// The address, 複製信箱 and 打開郵件程式; one line more only when the mail program did not open.
+    private var contactPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Self.contactAddress)
+                .font(.system(size: 14, weight: .medium))
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button { copyAddress() } label: {
+                    EqualWidthLabel(text: addressCopied ? "已複製" : "複製信箱", reserving: ["複製信箱", "已複製"])
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                Button("打開郵件程式", action: openMail)
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+            .fixedSize()
+            if mailOpenFailed {
+                Text("無法開啟郵件程式，請直接複製信箱。")
+                    .font(.callout)
+                    .foregroundStyle(ZyfixerColor.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+    }
+
+    private func openMail() {
+        let url = Self.contactMailURL(appVersion: appVersion,
+                                      macOSVersion: Self.macOSVersion(ProcessInfo.processInfo.operatingSystemVersion))
+        if let url, NSWorkspace.shared.open(url) {
+            showsContactPanel = false
+            return
+        }
+        // The clipboard is left alone here: the person may be holding the text they meant to paste into the mail.
+        mailOpenFailed = true
+    }
+
+    private func copyAddress() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.contactAddress, forType: .string)
+        addressCopied = true
     }
 
     private static let githubURL = URL(string: "https://github.com/yuliang615/Zyfixer")!
+    static let contactAddress = "mail@yuliang615.com"
+
+    /// A draft in the mail program, addressed and titled, with only the two version numbers filled in at the bottom:
+    /// nothing the person typed and nothing from the word lists goes into it.
+    static func contactMailURL(appVersion: String, macOSVersion: String) -> URL? {
+        var parts = URLComponents()
+        parts.scheme = "mailto"
+        parts.path = contactAddress
+        parts.queryItems = [
+            URLQueryItem(name: "subject", value: "Zyfixer 意見回饋"),
+            URLQueryItem(name: "body", value: "\r\n\r\n---\r\nZyfixer：\(appVersion)\r\nmacOS：\(macOSVersion)"),
+        ]
+        // URLComponents leaves "+" as it is, and some mail programs read it as a space.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return parts.url
+    }
+
+    static func macOSVersion(_ v: OperatingSystemVersion) -> String {
+        v.patchVersion == 0 ? "\(v.majorVersion).\(v.minorVersion)"
+                            : "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }
 }
 
-/// Plain grey link with an outward arrow; same hover feel as the top bar's back button.
+/// Plain grey link (an icon before or an arrow after the title); same hover feel as the top bar's back button.
 private struct AboutLinkButton: View {
     let title: String
-    let url: URL
+    var leadingSymbol: String? = nil
+    var trailingSymbol: String? = nil
+    let help: String
+    let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
-        Button {
-            NSWorkspace.shared.open(url)
-        } label: {
-            HStack(spacing: 3) {
+        Button(action: action) {
+            HStack(spacing: leadingSymbol == nil ? 3 : 5) {
+                if let leadingSymbol {
+                    Image(systemName: leadingSymbol)
+                        .font(.system(size: 12, weight: .medium))
+                }
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .semibold))
+                if let trailingSymbol {
+                    Image(systemName: trailingSymbol)
+                        .font(.system(size: 10, weight: .semibold))
+                }
             }
             .foregroundStyle(hovered ? Color.primary : Color.secondary)
             .padding(.horizontal, 8)
@@ -302,7 +400,7 @@ private struct AboutLinkButton: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .fixedSize()
-        .help(url.absoluteString)
+        .help(help)
         .accessibilityLabel(title)
     }
 }
