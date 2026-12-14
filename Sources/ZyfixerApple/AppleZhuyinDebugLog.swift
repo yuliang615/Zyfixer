@@ -15,10 +15,13 @@ public enum AppleZhuyinDebugLog {
     /// (so the next one writes the debug log) and started again, but no keys are held and the new connection is not
     /// waited for. (12/02 saw the new one not come up in ABC within 8 s; 12/09 showed that was a launch request
     /// skipped by imklaunchagent — see `LaunchReply` — and the same requests start it in ABC as in Zhuyin.)
-    public static func enableSwitchAndRestartZhuyin(verifyLayout: Bool = true, waitUntilReady: Bool = true) -> String? {
+    /// `launchAfterKill: false` (only without `waitUntilReady`) leaves starting the new Apple Zhuyin to the caller, who
+    /// stays alive and asks for it after copying the learning data: `lastKilledPIDs` names the processes ended here.
+    public static func enableSwitchAndRestartZhuyin(verifyLayout: Bool = true, waitUntilReady: Bool = true,
+                                                    launchAfterKill: Bool = true) -> String? {
         if let errMsg = writeDebugSwitch(enabled: true) { return errMsg }
         clearAppsLeftComposing()
-        restartZhuyin(verifyLayout: verifyLayout, waitUntilReady: waitUntilReady)
+        restartZhuyin(verifyLayout: verifyLayout, waitUntilReady: waitUntilReady, launchAfterKill: launchAfterKill)
         return nil
     }
 
@@ -181,8 +184,9 @@ public enum AppleZhuyinDebugLog {
     }
 
     static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true, waitUntilReady: Bool = true,
-                              composingWaitLimit: Double? = nil) {
+                              composingWaitLimit: Double? = nil, launchAfterKill: Bool = true) {
         lastRestartNotes = []
+        lastKilledPIDs = []
         lastRestartCouldNotTell = nil
         lastRestartLeftComposing = nil
         // Outside Zhuyin nobody can be composing, and asking the focused field (often System Settings right after a
@@ -207,12 +211,14 @@ public enum AppleZhuyinDebugLog {
             lastRestartNotes.append("蘋果注音寫回逾時（\(ms) ms）")
         }
         guard waitUntilReady else {
-            writeQuietly("\(clockStamp())　重開蘋果注音：目前不是注音輸入法，結束舊的行程，不扣按鍵。\n", to: STDERR_FILENO)
+            writeQuietly("\(clockStamp())　重開蘋果注音：現在沒有輸入框在用注音（不是注音輸入法，或前景沒有輸入框），結束舊的行程，不扣按鍵。\n", to: STDERR_FILENO)
             for pidValue in pidList { _ = kill(pidValue, SIGKILL) }
             let start = Date()
             while Date().timeIntervalSince(start) < 2, pidList.contains(where: { kill($0, 0) == 0 }) {
                 Thread.sleep(forTimeInterval: 0.002)
             }
+            lastKilledPIDs = pidList
+            guard launchAfterKill else { return }
             // Asked here, not on a background queue: the callers that quit (--guard-debug-switch, the shutdown
             // command) exit right after this returns, which could drop a request still waiting to be sent.
             let launch = launchUntilNewProcess(previousPIDs: pidList, limit: 3)
@@ -241,6 +247,8 @@ public enum AppleZhuyinDebugLog {
     }
 
     public static var lastRestartNotes: [String] = []
+    /// Apple Zhuyin processes ended by the last restart that did not wait for the new one.
+    public static var lastKilledPIDs: [Int32] = []
     public static var lastRestartCouldNotTell: String?
     /// Set when the restart was skipped because someone was still composing after the limit given.
     public static var lastRestartLeftComposing: String?

@@ -35,8 +35,6 @@ public final class LogCollector {
         let needRestart = !AppleZhuyinDebugLog.runningZhuyinAlreadyLogs()
         let previousPID = needRestart ? Set(AppleZhuyinDebugLog.appleZhuyinPIDs().map { Int($0) }) : []
         let overrideLock = NSLock()
-        let overrideSem = DispatchSemaphore(value: 0)
-        var startupOverrideLayout: String? = nil
         var waitingForStartupOverride = needRestart
 
         let readVal = AppleZhuyinDebugLog.Reader(startEpoch: Date().timeIntervalSince1970)
@@ -44,12 +42,14 @@ public final class LogCollector {
             if previousPID.contains(e.processObj) { return }
             if case .keyboardOverride(let name) = e.isMatch {
                 overrideLock.lock()
-                if waitingForStartupOverride {
-                    waitingForStartupOverride = false
-                    startupOverrideLayout = name
-                    overrideSem.signal()
-                }
+                let first = waitingForStartupOverride
+                waitingForStartupOverride = false
                 overrideLock.unlock()
+                // The first keyboard the restarted Apple Zhuyin asks for; it comes whenever a field first connects, so
+                // the start does not wait for it.
+                if first, !name.contains("Zhuyin") {
+                    DispatchQueue.main.async { self?.noteKeyboardAfterStartupRestart(name) }
+                }
             }
             self?.didReceive(e)
         }
@@ -66,36 +66,21 @@ public final class LogCollector {
             log.write("讀取系統紀錄逾時", ["秒數": 5])
             noteInDetailLog("⚠ 讀取系統紀錄逾時（5 秒）")
         }
+        var zhuyinToStartAfterCopy: [Int32]?
         if needRestart {
-            let layoutBefore = AppleZhuyinDebugLog.keyboardLayoutRightNow()
-            let sourceBefore = AppleZhuyinDebugLog.inputSourceRightNow()
-            // Outside Zhuyin nothing connects to the new Zhuyin until it is selected, so neither its start nor an
-            // Overriding keyboard line is coming: waiting for them only held the guide on "starting" (2–10 s).
-            let zhuyinInUse = sourceBefore == "com.apple.inputmethod.TCIM.Zhuyin"
-            if let errMsg = AppleZhuyinDebugLog.enableSwitchAndRestartZhuyin(verifyLayout: false, waitUntilReady: zhuyinInUse) {
+            // Asked in this process: start() runs on the worker's main thread before its run loop, and the worker never
+            // owns a text field (the case in which the system insists on the main thread for these calls).
+            let sourceBefore = AppleZhuyinDebugLog.inputSourceInThisProcess()
+            // Keys are held until the new Apple Zhuyin is connected only when a field may be typing through it. Outside
+            // Zhuyin, or with no text field in front (the guide's permission page), nothing connects to the new Zhuyin
+            // yet: waiting for it only held the guide on "starting" (2–15 s) with the keyboard held.
+            let fieldUsesZhuyin = sourceBefore == "com.apple.inputmethod.TCIM.Zhuyin"
+                && frontFieldMayType()
+            if let errMsg = AppleZhuyinDebugLog.enableSwitchAndRestartZhuyin(verifyLayout: false, waitUntilReady: fieldUsesZhuyin, launchAfterKill: false) {
                 readVal.stop()
                 return "打不開蘋果注音的除錯紀錄：\(errMsg)"
             }
-            if zhuyinInUse { _ = overrideSem.wait(timeout: .now() + 2.0) }
-            overrideLock.lock()
-            waitingForStartupOverride = false
-            let seenOverride = startupOverrideLayout
-            overrideLock.unlock()
-            if let seenOverride, !seenOverride.contains("Zhuyin") {
-                let recovery = CapsLockModeDetector.current() == .romanSwitch
-                    ? "按兩下 Caps Lock 或切換一次視窗"
-                    : "切換一次視窗或輸入法"
-                let note = "啟動重開蘋果注音後收到的鍵盤配置為「\(seenOverride)」，不是標準注音配置；若打字異常請\(recovery)。"
-                writeQuietly("⚠ \(note)\n", to: STDERR_FILENO)
-                log.write("重開蘋果注音之後鍵盤配置變了", ["說明": note])
-                restartWarning = note
-            } else if seenOverride == nil, zhuyinInUse {
-                AppleZhuyinDebugLog.checkZhuyinLayoutAfterRestart(beforeLayout: layoutBefore, beforeSource: sourceBefore)
-                if let layoutNote = AppleZhuyinDebugLog.lastRestartNotes.last, layoutNote.contains("鍵盤配置偏移") {
-                    log.write("重開蘋果注音之後鍵盤配置變了", ["說明": layoutNote])
-                    restartWarning = layoutNote
-                }
-            }
+            if !fieldUsesZhuyin { zhuyinToStartAfterCopy = AppleZhuyinDebugLog.lastKilledPIDs }
             noteInDetailLog("啟動時已重開蘋果注音以啟用除錯紀錄。")
             for note in AppleZhuyinDebugLog.lastRestartNotes { noteInDetailLog("⚠ \(note)") }
         } else if let fresh = Self.zhuyinStartedWhileKeysWereHeld() {
@@ -105,7 +90,7 @@ public final class LogCollector {
             log.write("蘋果注音已在寫除錯紀錄，略過重開", [:])
         }
         processesAtCopy = Set(AppleZhuyinDebugLog.appleZhuyinPIDs().map { Int($0) })
-        if processesAtCopy.isEmpty {
+        if processesAtCopy.isEmpty, zhuyinToStartAfterCopy == nil {
             log.write("複製學習資料時找不到蘋果注音行程", [:])
         }
         if let errMsg = ZhuyinEngineBridge.recopyDictionaryAndLearningData(at: engineHomeDir) {
@@ -125,6 +110,17 @@ public final class LogCollector {
         if shouldSchedule { drainScheduled = true }
         stateLock.unlock()
         if shouldSchedule { DispatchQueue.main.async { [weak self] in self?.processNextEvent() } }
+        if let ended = zhuyinToStartAfterCopy {
+            // The learning data is copied and the first process to write a line is taken as ours (isProcessOfOurCopy):
+            // the new Apple Zhuyin is asked for now, without anyone waiting for it.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let launch = AppleZhuyinDebugLog.launchUntilNewProcess(previousPIDs: ended, limit: 3)
+                writeQuietly("\(clockStamp())　重開蘋果注音：" + (launch.newPIDs.isEmpty
+                    ? "三秒內沒看到新的行程（\(launch.summary)），切回注音時系統會叫起來。\n"
+                    : "新的行程出現了（\(launch.newPIDs.map(String.init).joined(separator: "、"))；\(launch.summary)）。\n"),
+                             to: STDERR_FILENO)
+            }
+        }
         log.write("啟動", ["Caps Lock 模式": CapsLockModeDetector.current().displayName])
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.writeStatusFile()
@@ -137,37 +133,90 @@ public final class LogCollector {
     }
 
     private var practiceAnswerEngine: ZhuyinEngineBridge?
+    /// The engine while Apple's data for it is still loading (seconds on a busy Mac); `done` is left when it is loaded.
+    private var loadingPracticeEngine: (engine: ZhuyinEngineBridge, done: DispatchGroup)?
     private var practiceAnswer: String?
 
     func refreshPracticeAnswer() {
         if let answer = askPracticeAnswerEngine() { takePracticeAnswer(answer) }
     }
 
-    private func preparedPracticeAnswerEngine() -> ZhuyinEngineBridge? {
-        if practiceAnswerEngine == nil {
+    /// Main thread only. The wait for Apple's data runs on a background queue so that typing is followed meanwhile;
+    /// without `waitForLoading` this answers nil until it is loaded, and the answer is then worked out by itself.
+    private func preparedPracticeAnswerEngine(waitForLoading: Bool) -> ZhuyinEngineBridge? {
+        if let ready = practiceAnswerEngine { return ready }
+        if loadingPracticeEngine == nil {
             let (made, why) = ZhuyinEngineBridge.create()
             guard let engine = made else {
                 log.write("算不出練習讀音現在打出什麼", ["原因": why ?? "引擎建不起來"])
                 return nil
             }
-            if let mecabra = Self.mecabra(of: engine), let wait = AppleEngineRuntime.mecabraSymbol("MecabraWaitForAsyncDataLoading") {
-                typealias Wait = @convention(c) (OpaquePointer?) -> Void
-                unsafeBitCast(wait, to: Wait.self)(mecabra)
+            guard let mecabra = Self.mecabra(of: engine),
+                  let wait = AppleEngineRuntime.mecabraSymbol("MecabraWaitForAsyncDataLoading") else {
+                practiceAnswerEngine = engine
+                return engine
             }
-            practiceAnswerEngine = engine
+            let done = DispatchGroup()
+            done.enter()
+            loadingPracticeEngine = (engine, done)
+            let mecabraAddress = UInt(bitPattern: mecabra)
+            let waitAddress = UInt(bitPattern: wait)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                typealias Wait = @convention(c) (OpaquePointer?) -> Void
+                guard let waitSymbol = UnsafeMutableRawPointer(bitPattern: waitAddress) else { return }
+                    unsafeBitCast(waitSymbol, to: Wait.self)(OpaquePointer(bitPattern: mecabraAddress))
+                done.leave()
+                DispatchQueue.main.async {
+                    self?.practiceEngineFinishedLoading()
+                    self?.refreshPracticeAnswer()
+                }
+            }
         }
+        guard waitForLoading, let loading = loadingPracticeEngine else { return nil }
+        loading.done.wait()
+        practiceEngineFinishedLoading()
         return practiceAnswerEngine
+    }
+
+    private func practiceEngineFinishedLoading() {
+        guard let loading = loadingPracticeEngine else { return }
+        practiceAnswerEngine = loading.engine
+        loadingPracticeEngine = nil
     }
 
     /// Writes what the engine shared by the mirrors and the practice answer has learned into the engine home, after one
     /// analysis (the practice answer) has moved the row of the last commit from Apple's learner into its lexicon.
     func flushEngineLearning() -> Bool {
+        _ = preparedPracticeAnswerEngine(waitForLoading: true)
         refreshPracticeAnswer()
-        guard let engine = preparedPracticeAnswerEngine(), let mecabra = Self.mecabra(of: engine),
+        guard let engine = preparedPracticeAnswerEngine(waitForLoading: true), let mecabra = Self.mecabra(of: engine),
               let flush = AppleEngineRuntime.mecabraSymbol("MecabraFlushDynamicData") else { return false }
         typealias Flush = @convention(c) (OpaquePointer?, Int32) -> Void
         unsafeBitCast(flush, to: Flush.self)(mecabra, 1)
         return true
+    }
+
+    /// Whether a text field in front may be typing through Apple Zhuyin right now. Not knowing counts as yes once the
+    /// guide is done; during the guide the front is its own window or System Settings.
+    private func frontFieldMayType() -> Bool {
+        let guideDone = FileManager.default.fileExists(atPath: (runDir as NSString).appendingPathComponent(Phase2Files.onboardingDone))
+        return Self.fieldMayType(front: TextReader.read(timeout: 0.30, retryOnce: true)?.support, guideDone: guideDone)
+    }
+
+    /// `front` is nil when the focused element could not be read.
+    static func fieldMayType(front: FieldSupport?, guideDone: Bool) -> Bool {
+        guard let front else { return guideDone }
+        return front != .noTextField
+    }
+
+    private func noteKeyboardAfterStartupRestart(_ layout: String) {
+        let recovery = CapsLockModeDetector.current() == .romanSwitch
+            ? "按兩下 Caps Lock 或切換一次視窗"
+            : "切換一次視窗或輸入法"
+        let note = "啟動重開蘋果注音後收到的鍵盤配置為「\(layout)」，不是標準注音配置；若打字異常請\(recovery)。"
+        writeQuietly("⚠ \(note)\n", to: STDERR_FILENO)
+        log.write("重開蘋果注音之後鍵盤配置變了", ["說明": note])
+        restartWarning = note
     }
 
     private static func mecabra(of engine: ZhuyinEngineBridge) -> OpaquePointer? {
@@ -178,7 +227,7 @@ public final class LogCollector {
     }
 
     private func askPracticeAnswerEngine() -> String? {
-        guard let engine = preparedPracticeAnswerEngine() else { return nil }
+        guard let engine = preparedPracticeAnswerEngine(waitForLoading: false) else { return nil }
         return Self.practiceAnswer(of: engine)
     }
 
