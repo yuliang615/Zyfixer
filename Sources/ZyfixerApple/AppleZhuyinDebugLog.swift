@@ -155,7 +155,7 @@ public enum AppleZhuyinDebugLog {
     }
 
     @discardableResult
-    public static func flushLearningToDisk() -> ZhuyinFlush.Outcome { ZhuyinFlush.flushAndWait() }
+    public static func flushLearningToDisk(limit: TimeInterval = 5) -> ZhuyinFlush.Outcome { ZhuyinFlush.flushAndWait(limit: limit) }
 
     public static func turnSwitchSettingOffNow() {
         try? FileManager.default.createDirectory(atPath: (switchOnSinceFile as NSString).deletingLastPathComponent,
@@ -183,8 +183,11 @@ public enum AppleZhuyinDebugLog {
         return nil
     }
 
+    /// `stillWanted` is asked once the learning data is written back, before any key is held or process ended: false
+    /// leaves Apple Zhuyin running and returns.
     static func restartZhuyin(skipComposingWait: Bool = false, verifyLayout: Bool = true, waitUntilReady: Bool = true,
-                              composingWaitLimit: Double? = nil, launchAfterKill: Bool = true) {
+                              composingWaitLimit: Double? = nil, launchAfterKill: Bool = true,
+                              flushLimit: TimeInterval = 5, readyTimeout: Double = 8, stillWanted: (() -> Bool)? = nil) {
         lastRestartNotes = []
         lastKilledPIDs = []
         lastRestartCouldNotTell = nil
@@ -207,9 +210,14 @@ public enum AppleZhuyinDebugLog {
         let layoutBefore = verifyLayout ? keyboardLayoutRightNow() : nil
         let sourceBefore = verifyLayout ? inputSourceRightNow() : nil
         let pidList = appleZhuyinPIDs()
-        if case .notSeen(let ms) = flushLearningToDisk() {
+        let flushBegan = Date()
+        let flushed = flushLearningToDisk(limit: flushLimit)
+        writeQuietly("\(clockStamp())　重開蘋果注音：先請它把學到的寫回硬碟（最多等 \(Int(flushLimit * 1000)) 毫秒），"
+                     + "花了 \(Int(Date().timeIntervalSince(flushBegan) * 1000)) 毫秒：\(ZhuyinFlush.describe(flushed))\n", to: STDERR_FILENO)
+        if case .notSeen(let ms) = flushed {
             lastRestartNotes.append("蘋果注音寫回逾時（\(ms) ms）")
         }
+        if let stillWanted, !stillWanted() { return }
         guard waitUntilReady else {
             writeQuietly("\(clockStamp())　重開蘋果注音：現在沒有輸入框在用注音（不是注音輸入法，或前景沒有輸入框），結束舊的行程，不扣按鍵。\n", to: STDERR_FILENO)
             for pidValue in pidList { _ = kill(pidValue, SIGKILL) }
@@ -232,7 +240,7 @@ public enum AppleZhuyinDebugLog {
         defer { KeyHold.end() }
         writeQuietly("\(clockStamp())　重開蘋果注音：開始（扣住按鍵，結束舊的行程）。\n", to: STDERR_FILENO)
         for pidValue in pidList { _ = kill(pidValue, SIGKILL) }
-        if !waitForAppleZhuyinReady(previousPIDs: pidList) {
+        if !waitForAppleZhuyinReady(previousPIDs: pidList, timeoutSeconds: readyTimeout) {
             let note = "蘋果注音重開後未在預期時間內就緒。"
             writeQuietly(note + "\n", to: STDERR_FILENO)
             lastRestartNotes.append(note)
@@ -242,8 +250,15 @@ public enum AppleZhuyinDebugLog {
         }
     }
 
-    public static func restartForHalfConnection() {
-        restartZhuyin(skipComposingWait: false, verifyLayout: false)
+    /// For ReconnectGuard, which holds keys meanwhile. No focused-field read: the program with the half connection got no
+    /// Overriding keyboard and cannot be composing, and the guard has already asked the collector about text composing
+    /// elsewhere. On 12/18 (load 95) this restart took 10.3 s from the decision until the new process could be used: 7.6 s
+    /// to the kill (that read timed out with AX -25204, then the write-back, whose time was not logged), then 2.7 s for the
+    /// new process. The guard opens its gate 2.5 s into a wait (its deadline), so a kill that late ends Apple Zhuyin after
+    /// the keys were let go and holds them again; `stillWanted` calls such a kill off. Write-backs measured so far took
+    /// under 0.12 s.
+    public static func restartForHalfConnection(stillWanted: @escaping () -> Bool) {
+        restartZhuyin(skipComposingWait: true, verifyLayout: false, flushLimit: 0.5, readyTimeout: 4.5, stillWanted: stillWanted)
     }
 
     public static var lastRestartNotes: [String] = []
@@ -587,7 +602,7 @@ public enum AppleZhuyinDebugLog {
                     continue
                 }
                 guard sawReadableField else {
-                    writeQuietly("⚠ 讀取焦點輸入框逾時或失敗，無法確認是否正在組字（\(TextReader.lastFailure)）。\n", to: STDERR_FILENO)
+                    writeQuietly("\(clockStamp())　⚠ 讀取焦點輸入框逾時或失敗，無法確認是否正在組字（\(TextReader.lastFailure)）。\n", to: STDERR_FILENO)
                     return .cannotTell(app: "")
                 }
                 let now = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000

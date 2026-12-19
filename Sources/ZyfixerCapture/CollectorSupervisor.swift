@@ -40,7 +40,7 @@ enum CollectorSupervisor {
             writeQuietly("無法確認除錯開關狀態（\(problem)）。\n", to: STDERR_FILENO)
             exit(3)
         }
-        let guardKeys = ReconnectGuard()
+        let guardKeys = ReconnectGuard(runDir: runDir)
         if !guardKeys.waitUntilReading(upTo: 2) {
             writeQuietly("⚠ 讀取注音連線紀錄逾時（2 秒）。\n", to: STDERR_FILENO)
         }

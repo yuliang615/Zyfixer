@@ -173,9 +173,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     private let onBeforeQuit: () -> Void
     private let statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
-    private var statusFilePath: String { (runDir as NSString).appendingPathComponent("status.json") }
+    /// The icon's count of words waiting comes from these two files alone (readPendingWords).
+    private static let wordFiles = ["框選的詞.jsonl", "已經寫進詞庫的.jsonl"]
 
-    private var statusFileWatch: DispatchSourceFileSystemObject?
+    private var wordFileWatches: [String: (inode: UInt64, source: DispatchSourceFileSystemObject)] = [:]
+    private var wordFilesSeen = ""
     private var runDirWatch: DispatchSourceFileSystemObject?
     private var updateNoteObserver: NSObjectProtocol?
     private var currentIconStatus: OverallStatus?
@@ -189,8 +191,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         statusMenu.delegate = self
         if let statusItem {
             statusItem.menu = statusMenu
+            watchWordFiles()
+            wordFilesSeen = wordFilesStamp()
             updateStatusIcon()
-            watchStatusFile()
             TapPermission.observe(queue: .main) { [weak self] _ in self?.updateStatusIcon() }
             updateNoteObserver = DistributedNotificationCenter.default().addObserver(
                 forName: UpdateChannel.availableUpdateChanged, object: runDir, queue: .main
@@ -208,7 +211,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
-        if statusItem != nil, statusFileWatch == nil { watchStatusFile() }
+        if statusItem != nil { watchWordFiles() }
         let menuData = collectMenuData(runDir: runDir, includeFullMenu: true)
         let appearance = buildMenuLayout(menuData)
         applyToStatusItem(appearance.assessment, wordCount: menuData.pendingWordCount, availableUpdate: menuData.availableUpdate)
@@ -357,26 +360,50 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         statusButton.toolTip = tip
     }
 
-    private func watchStatusFile() {
-        guard statusFileWatch == nil else { return }
-        let pidValue = open(statusFilePath, O_EVTONLY)
-        guard pidValue >= 0 else { watchRunDirectory(); return }
-        stopWatchingDirectory()
-        let sourceVal = DispatchSource.makeFileSystemObjectSource(fileDescriptor: pidValue,
-                                                                 eventMask: [.write, .extend, .delete, .rename],
-                                                                 queue: .main)
-        sourceVal.setEventHandler { [weak self] in
-            guard let self, let sourceVal = self.statusFileWatch else { return }
-            if !sourceVal.data.isDisjoint(with: [.delete, .rename]) {
-                sourceVal.cancel()
-                self.statusFileWatch = nil
-                self.watchStatusFile()
+    /// Each word file is watched where it is (appends, and a file put in its place); while one is missing, run/ is
+    /// watched for it to appear. run/ also changes with every status.json write, so the icon is redone only when one
+    /// of the two files is not as it was.
+    private func watchWordFiles() {
+        var missing = false
+        for name in Self.wordFiles {
+            let path = (runDir as NSString).appendingPathComponent(name)
+            var st = stat()
+            guard stat(path, &st) == 0 else {
+                wordFileWatches[name]?.source.cancel()
+                wordFileWatches[name] = nil
+                missing = true
+                continue
             }
-            self.updateStatusIcon()
+            if wordFileWatches[name]?.inode == UInt64(st.st_ino) { continue }
+            wordFileWatches[name]?.source.cancel()
+            wordFileWatches[name] = nil
+            let fd = open(path, O_EVTONLY)
+            guard fd >= 0 else { missing = true; continue }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+                                                                   eventMask: [.write, .extend, .delete, .rename],
+                                                                   queue: .main)
+            source.setEventHandler { [weak self] in self?.wordFilesMayHaveChanged() }
+            source.setCancelHandler { close(fd) }
+            source.resume()
+            wordFileWatches[name] = (UInt64(st.st_ino), source)
         }
-        sourceVal.setCancelHandler { close(pidValue) }
-        statusFileWatch = sourceVal
-        sourceVal.resume()
+        if missing { watchRunDirectory() } else { stopWatchingDirectory() }
+    }
+
+    private func wordFilesStamp() -> String {
+        Self.wordFiles.map { name -> String in
+            var st = stat()
+            guard stat((runDir as NSString).appendingPathComponent(name), &st) == 0 else { return "-" }
+            return "\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
+        }.joined(separator: "|")
+    }
+
+    private func wordFilesMayHaveChanged() {
+        watchWordFiles()
+        let stamp = wordFilesStamp()
+        guard stamp != wordFilesSeen else { return }
+        wordFilesSeen = stamp
+        updateStatusIcon()
     }
 
     private func watchRunDirectory() {
@@ -388,12 +415,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                                                                  queue: .main)
         sourceVal.setEventHandler { [weak self] in
             guard let self, let sourceVal = self.runDirWatch else { return }
-            if !sourceVal.data.isDisjoint(with: [.delete, .rename]) {
-                self.stopWatchingDirectory()
-            } else {
-                self.watchStatusFile()
-            }
-            self.updateStatusIcon()
+            if !sourceVal.data.isDisjoint(with: [.delete, .rename]) { self.stopWatchingDirectory() }
+            self.wordFilesMayHaveChanged()
         }
         sourceVal.setCancelHandler { close(pidValue) }
         runDirWatch = sourceVal

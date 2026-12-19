@@ -201,12 +201,13 @@ struct ConnectionGate: Equatable {
         }
     }
 
-    /// A heal was asked for while the current input source is not Zhuyin: nothing to repair, so stop waiting.
-    mutating func cancelHeal() -> Outcome {
+    /// A heal was called off before Apple Zhuyin was restarted (the current input source is not Zhuyin, or the collector
+    /// reports text still composing): nothing is restarted, so stop waiting.
+    mutating func cancelHeal(why: String = "目前不是注音輸入法，不重開蘋果注音") -> Outcome {
         guard healing else { return .none }
         healing = false
         healedOnce = false
-        return isClosed ? .none : .open(why: "目前不是注音輸入法，不重開蘋果注音")
+        return isClosed ? .none : .open(why: why)
     }
 
     mutating func activateStalled(_ token: Int) -> Outcome {

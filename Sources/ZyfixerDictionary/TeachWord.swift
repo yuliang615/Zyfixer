@@ -66,9 +66,7 @@ public func teachWords(_ jobs: [TeachJob], staging stagingArg: String?, reuseHom
     var prepared: [Prepared] = []
     for job in jobs {
         let (reading, word) = (job.reading, job.word)
-        let syllables = reading.split(separator: " ").map { s -> String in
-            let t = String(s); return "ˉˊˇˋ˙".contains(t.last ?? " ") ? t : t + "ˉ"
-        }
+        let syllables = normalizeLexiconSyllables(reading)
         guard !word.isEmpty, !syllables.isEmpty else {
             prepared.append(Prepared(job: job, syllables: [], lines: ["要給讀音和要的詞"], ready: false)); continue
         }

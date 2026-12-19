@@ -62,6 +62,25 @@ public enum ZyfixerProductionCLI {
             let end = removeWords(runDir: runDir, dryRun: args.contains("--dry-run"))
             exit(end == .finished ? 0 : (end == .userTyping ? 3 : 1))
         }
+        if args.contains("--restore-lexicon") {
+            let unknown = unrecognizedArguments(takingValue: ["--run-dir", "--project", "--log-dir"],
+                                                alone: ["--restore-lexicon", "--dry-run", "--write-real-dictionary"])
+            if !unknown.isEmpty {
+                print("這幾個東西我看不懂，所以什麼都不做（這個動作會改你真正的詞庫，不可以猜你的意思）：")
+                for a in unknown { print("  \(a)") }
+                exit(2)
+            }
+            let realRunDir = (projectDir as NSString).appendingPathComponent("run")
+            if args.contains("--run-dir"),
+               (runDir as NSString).resolvingSymlinksInPath != (realRunDir as NSString).resolvingSymlinksInPath,
+               !args.contains("--dry-run"), !args.contains("--write-real-dictionary") {
+                print("停下來：--restore-lexicon 會改動真正的蘋果注音詞庫，用假資料夾測試請帶 --dry-run。")
+                exit(2)
+            }
+            NSApplication.shared.setActivationPolicy(.accessory)
+            let end = restoreLexicon(runDir: runDir, dryRun: args.contains("--dry-run"))
+            exit(end == .finished ? 0 : (end == .userTyping ? 3 : 1))
+        }
         if let i = args.firstIndex(of: "--compose-each"), i + 1 < args.count, !arg("--home", "").isEmpty {
             composeEach(questionsFile: args[i + 1], home: arg("--home", ""))
             exit(0)

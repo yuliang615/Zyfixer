@@ -422,8 +422,11 @@ extension LogCollector {
         statusZhuyinText = tracker.statusZhuyin
         statusCandidatePanelOpen = tracker.candidatePanelOpenInCurrentField
         let filePathStr = (runDir as NSString).appendingPathComponent("status.json")
-        if let d = try? JSONSerialization.data(withJSONObject: content, options: [.withoutEscapingSlashes]) {
-            try? d.write(to: URL(fileURLWithPath: filePathStr), options: .atomic)
+        // The 1-second timer mostly finds nothing changed: rewriting the same bytes would still rename a new file into
+        // run/ and wake everything watching that folder (Phase2Loop, the main window), so equal bytes are not written.
+        if let d = try? JSONSerialization.data(withJSONObject: content, options: [.withoutEscapingSlashes, .sortedKeys]),
+           d != statusFileWritten {
+            if (try? d.write(to: URL(fileURLWithPath: filePathStr), options: .atomic)) != nil { statusFileWritten = d }
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: filePathStr)
             if notify {
                 DistributedNotificationCenter.default().postNotificationName(

@@ -51,12 +51,15 @@ final class ReconnectGuard {
     }
     static let healCooldown: TimeInterval = 10
     private var lastHealAt: Date?
+    private var healToken = 0
+    private let runDir: String
     private var lastFocusedPID: pid_t = 0
     private var axObservers: [pid_t: AXObserver] = [:]
     private var axRunLoop: CFRunLoop?
     private let axQueue = DispatchQueue(label: "app.zyfixer.reconnect-guard.ax", qos: .userInitiated)
 
-    init() {
+    init(runDir: String) {
+        self.runDir = runDir
         zhuyinActive = Self.zhuyinIsCurrent()
         observers.append(DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
@@ -420,11 +423,45 @@ final class ReconnectGuard {
                          to: STDERR_FILENO)
             return
         }
-        lastHealAt = Date()
+        healToken += 1
+        let token = healToken
         lock.unlock()
         writeQuietly("\(Self.clock())　有程式只接上一半新的蘋果注音（有 Activate Server，沒有 Overriding keyboard），"
                      + "打的字不會組字；先扣住鍵，重開蘋果注音一次修好它。\n", to: STDERR_FILENO)
-        healer.async { AppleZhuyinDebugLog.restartForHalfConnection() }
+        healer.async { [weak self] in self?.healOnHealer(token) }
+    }
+
+    /// No Accessibility call on this path: the program with the half connection got no Overriding keyboard, so it cannot
+    /// be composing, and text still composing anywhere else is in the collector's own status (a file read). On 12/18 the
+    /// focused-field read this restart used to make timed out under load (AX -25204) while keys were held.
+    private func healOnHealer(_ token: Int) {
+        if collectorReportsComposing(runDir: runDir) {
+            writeQuietly("\(Self.clock())　抓字程式回報還有沒上字的字：不重開蘋果注音（重開會切斷那些字），扣住的鍵直接放行。\n",
+                         to: STDERR_FILENO)
+            worker.async { [weak self] in self?.step { $0.cancelHeal(why: "還有沒上字的字，不重開蘋果注音") } }
+            return
+        }
+        AppleZhuyinDebugLog.restartForHalfConnection { [weak self] in self?.healStillWanted(token) ?? false }
+    }
+
+    /// Asked after the write-back, before any key is held or Apple Zhuyin ended. The cooldown starts only here, so a heal
+    /// called off before ending Apple Zhuyin does not keep the next one from repairing.
+    private func healStillWanted(_ token: Int) -> Bool {
+        lock.lock()
+        let off = Self.healCalledOff(token: token, latestToken: healToken, healing: gate.healing, zhuyinActive: zhuyinActive)
+        if off == nil { lastHealAt = Date() }
+        lock.unlock()
+        guard let off else { return true }
+        writeQuietly("\(Self.clock())　重開蘋果注音：寫回之後發現\(off)，不重開、不結束蘋果注音。\n", to: STDERR_FILENO)
+        return false
+    }
+
+    /// Why a heal no longer ends Apple Zhuyin, or nil when it still should.
+    static func healCalledOff(token: Int, latestToken: Int, healing: Bool, zhuyinActive: Bool) -> String? {
+        if token != latestToken { return "已經有後來的一次修補" }
+        if !zhuyinActive { return "已經切離注音輸入法" }
+        if !healing { return "扣住的鍵已經放行（程式自己接好了，或等不到接好的紀錄保底放行）" }
+        return nil
     }
 
     private func releaseQueuedBehindLastRelease() {

@@ -595,6 +595,8 @@ public final class LogCollector {
     var statusFramedText = ""
     var statusZhuyinText = ""
     var statusCandidatePanelOpen = false
+    /// The bytes status.json last got, so a write that would change nothing is skipped (writeStatusFile).
+    var statusFileWritten: Data?
 }
 
 public enum DebugSwitchHolder {

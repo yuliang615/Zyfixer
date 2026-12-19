@@ -40,6 +40,7 @@ final class Phase2Loop {
     private var cleaned = false
     private let cleanupLock = NSLock()
     private var folderWatch: DispatchSourceFileSystemObject?
+    private var lexiconRestore = LexiconRestoreState()
 
     var onStarted: (() -> Void)?
     private(set) var started = false
@@ -74,8 +75,8 @@ final class Phase2Loop {
     private func wordsKey(_ groups: [PendingWordGroup]) -> String {
         ApplyRetryStop.wordsKey(groups.flatMap { $0.records.map(\.key) })
     }
-    private func autoRetryStillStopped() -> Bool {
-        retryStop.stoppedFor != nil && retryStop.isStopped(waitingNow: wordsKey(waitingGroups(framedSince: nil)))
+    private func autoRetryStillStopped(_ waiting: @autoclosure () -> [PendingWordGroup]) -> Bool {
+        retryStop.stoppedFor != nil && retryStop.isStopped(waitingNow: wordsKey(waiting()))
     }
 
     private var executableURL: URL {
@@ -263,6 +264,7 @@ final class Phase2Loop {
         tapPermissionWatch?.start()
 
         watchRunFolder()
+        startLexiconWatch()
         listLeftOver()
         if FileManager.default.fileExists(atPath: file(Phase2Files.removeRequest)) { removeRequested = true }
         onStarted?()
@@ -311,11 +313,12 @@ final class Phase2Loop {
                     return .next
                 }
 
-                if retryStop.stoppedFor != nil { retryStop.waitingWords(wordsKey(waitingGroups(framedSince: nil))) }
+                let waiting = waitingGroups(framedSince: nil)
+                if retryStop.stoppedFor != nil { retryStop.waitingWords(wordsKey(waiting)) }
                 let retryAllowed = now >= nextAutoRetryAt && (lastTry.map({ now - $0 >= Double(retryGap) }) ?? true)
                 let addsBlocked = tapsLost || undoRequested != nil || (postAddUndo?.isArmed ?? false)
                 if addAllRequested && retryAllowed && !addsBlocked {
-                    if waitingGroups(framedSince: nil).isEmpty {
+                    if waiting.isEmpty {
                         addAllRequested = false
                     } else if composingNow() == "沒有" {
                         writeNow(reason: "你按了「現在加入」，等你上字之後接著加入", all: true, announce: false)
@@ -323,7 +326,7 @@ final class Phase2Loop {
                     }
                 }
 
-                let canAutoWrite = wordsWaiting() > 0 && retryAllowed && !addsBlocked && !autoRetryStillStopped()
+                let canAutoWrite = !waiting.isEmpty && retryAllowed && !addsBlocked && !autoRetryStillStopped(waiting)
                 if canAutoWrite {
                     if composingNow() != "沒有" {
                         if !waitingForCommit {
@@ -339,8 +342,10 @@ final class Phase2Loop {
                     waitingForCommit = false
                 }
 
+                if restoreLexiconWhenIdle(now: now, tapsLost: tapsLost, waiting: waiting) { return .next }
+
                 let somethingWaits = waitingForCommit || addAllRequested || undoRequested != nil || removeRequested
-                let waitSeconds: TimeInterval = tapsLost ? 1.0 : somethingWaits ? 0.15 : (wordsWaiting() > 0 ? 0.25 : 1.0)
+                let waitSeconds: TimeInterval = tapsLost ? 1.0 : somethingWaits ? 0.15 : (waiting.isEmpty ? 1.0 : 0.25)
                 wakeSignal.wait(upTo: waitSeconds) {
                     self.commandArrived() || self.escUndoWaiting()
                         || (!somethingWaits
@@ -349,7 +354,7 @@ final class Phase2Loop {
                             && self.steadySeconds() >= self.nextAutoRetryAt
                             && (self.lastTry.map({ self.steadySeconds() - $0 >= Double(self.retryGap) }) ?? true)
                             && self.wordsWaiting() > 0
-                            && !self.autoRetryStillStopped())
+                            && !self.autoRetryStillStopped(self.waitingGroups(framedSince: nil)))
                 }
                 return .next
             }
@@ -846,6 +851,7 @@ final class Phase2Loop {
         cleaned = true
         tapPermissionWatch?.stop()
         tapPermissionWatch = nil
+        lexiconRestore.watch?.stop()
         postAddUndo?.stop()
         postAddUndo = nil
         runningTools.closeAndWait { say("等寫進詞庫（或撤回）的那一步做完再收尾⋯⋯") }
@@ -884,6 +890,70 @@ final class Phase2Loop {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
         return Array(text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             .reversed().drop(while: { $0.isEmpty }).prefix(count).reversed())
+    }
+}
+
+// MARK: - Putting back what Apple cut from its lexicon
+
+extension Phase2Loop {
+    private var realLexicon: String {
+        (ZhuyinEngineBridge.realHomeDirectory() as NSString).appendingPathComponent(UserDictionaryStore.lexiconInHome)
+    }
+
+    /// Starts watching the lexicon and looks once now, so rows cut while Zyfixer was not running come back too.
+    private func startLexiconWatch() {
+        let watch = LexiconWatch(lexicon: realLexicon)
+        watch.start()
+        watch.remember()
+        lexiconRestore.watch = watch
+        askForRestoreIfDue(cutSeenAt: nil)
+    }
+
+    /// `cutSeenAt`: when the watch saw a cut while running (steady seconds); nil for the look at start.
+    private func askForRestoreIfDue(cutSeenAt now: Double?) {
+        guard lexiconKeepAliveDue(runDir: runDir, lexicon: realLexicon) else { return }
+        lexiconRestore.ask(key: lexiconRestore.watch?.lastSeen ?? "", cutSeenAt: now)
+        say(""); say("已加入的詞有的被蘋果注音從詞庫修剪掉了，或快被剪到，等沒有別的事要做、你也沒在打字時補回去。")
+    }
+
+    /// One turn of the loop. After the lexicon lost rows, checks the added words; when some need putting back, does it
+    /// only once nothing the user asked for waits (no word to add, no undo or removal, no Esc to cancel an add) and no
+    /// one is composing (and has not been for 5 seconds). Nothing is shown to the user. True when it ran.
+    /// `waiting`: the turn's words waiting to be added, read once at its start.
+    private func restoreLexiconWhenIdle(now: Double, tapsLost: Bool, waiting: [PendingWordGroup]) -> Bool {
+        if let watch = lexiconRestore.watch, watch.takeChange(), watch.shrank() { askForRestoreIfDue(cutSeenAt: now) }
+        guard lexiconRestore.requested, !lexiconRestore.retryStop.isStopped(waitingNow: lexiconRestore.key) else { return false }
+        let composing = composingNow() != "沒有"
+        if composing { lexiconRestore.composing(now: now) }
+        guard !composing, !tapsLost, now >= lexiconRestore.nextTryAt,
+              !waitingForCommit, !addAllRequested, undoRequested == nil, !removeRequested, !escUndoWaiting(),
+              !(postAddUndo?.isArmed ?? false), waiting.isEmpty else { return false }
+        runRestoreLexicon()
+        return true
+    }
+
+    private func runRestoreLexicon() {
+        say(""); say("補回已加入、被蘋果注音修剪掉的詞⋯⋯")
+        busy("restore-lexicon") {
+            let status = runTool(["--restore-lexicon", "--run-dir", runDir], keepFor: nil)
+            waitForCollectorHandover()
+            switch status {
+            case 0:
+                lexiconRestore.succeeded()
+                lexiconRestore.watch?.remember()
+            case 3:
+                say("補回的時候你在打字，等你上字之後再補。")
+                lexiconRestore.foundTyping(now: steadySeconds())
+            default:
+                let stop = lexiconRestore.retryStop.failed(reason: "結束碼 \(status)", failedWords: lexiconRestore.key,
+                                                           waitingNow: lexiconRestore.key)
+                lexiconRestore.nextTryAt = steadySeconds() + Double(retryGap)
+                writeQuietly("⚠ 補回詞庫沒有做成（結束碼 \(status)），"
+                             + (stop ? "同樣的原因已經連續兩次，先不自動再試，蘋果注音下次修剪詞庫時再試。\n" : "\(retryGap) 秒後自動再試。\n"),
+                             to: STDERR_FILENO)
+            }
+        }
+        say("")
     }
 }
 

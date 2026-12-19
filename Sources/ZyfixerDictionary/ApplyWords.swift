@@ -152,6 +152,7 @@ func prepareRound(jobs: [Job], home: String, realLex: String, realLM: String, ru
         made.discard()
         return nil
     }
+    keepAliveBeforeTeaching(stagingLexicon: made.staging + "/" + UserDictionaryStore.lexiconInHome, runDir: runDir)
     let run = teachOnCopy(jobsFile: made.jobsFile, staging: made.staging)
     made.taught = run.taught.filter { jobs.indices.contains($0) }
     for line in run.lines where !line.contains("NSCFString") && !line.hasPrefix("副本在") {
@@ -456,10 +457,14 @@ func discardBackupFolder(_ backup: String) {
 
 enum LastMoment { case go, learnedMeanwhile, stillComposing, composingWhenHeld, appleBehind, flushNotSeen(Int) }
 
-func lastMoment(backup: String, realLex: String, realLM: String, runDir: String) -> LastMoment {
+/// `lexiconOnly`: the backup holds the lexicon alone (`restoreLexicon`), so only the lexicon is compared.
+func lastMoment(backup: String, realLex: String, realLM: String, runDir: String, lexiconOnly: Bool = false) -> LastMoment {
     if !waitUntilNotComposing(limit: 3, runDir: runDir) { return .stillComposing }
     if case .notSeen(let ms) = ZhuyinFlush.flushAndWait() { return .flushNotSeen(ms) }
-    if !sameLearning(backup: backup, realLex: realLex, realLM: realLM) { return .learnedMeanwhile }
+    let same = lexiconOnly
+        ? FileManager.default.contents(atPath: realLex) == FileManager.default.contents(atPath: backup + "/" + UserDictionaryStore.lexiconInBackup)
+        : sameLearning(backup: backup, realLex: realLex, realLM: realLM)
+    if !same { return .learnedMeanwhile }
     switch checkWithKeysHeld(runDir: runDir) {
     case .go: return .go
     case .composing: return .composingWhenHeld

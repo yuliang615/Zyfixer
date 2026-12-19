@@ -29,6 +29,24 @@ public enum UserDictionaryStore {
     }
 }
 
+/// A reading as the user lexicon's Reading column holds it: cut at spaces, each syllable ending in its tone mark. Framing
+/// records leave the first tone unmarked; Apple's rows always carry "ˉ", and a row read without it never matches.
+func normalizeLexiconSyllables(_ reading: String) -> [String] {
+    reading.split(separator: " ").map { s -> String in
+        let t = String(s)
+        return "ˉˊˇˋ˙".contains(t.last ?? " ") ? t : t + "ˉ"
+    }
+}
+
+/// The columns of a row Zyfixer adds for `word` read `syllables` (already normalized), as Apple writes a row it learned:
+/// UTF-16LE text, one digit per syllable, the word as one word, "N".
+func learnedRowBlobs(syllables: [String], word: String)
+    -> (reading: [UInt8], surface: [UInt8], syllables: [UInt8], lengths: [UInt8], reserved: [UInt8]) {
+    func utf16(_ text: String) -> [UInt8] { UserDictionaryStore.utf16Bytes(text) }
+    return (utf16(syllables.joined()), utf16(word), utf16(syllables.map { String($0.count) }.joined()),
+            utf16(UserDictionaryStore.wordLengthsDigits(word.count)), utf16("N"))
+}
+
 func lexiconReading(of word: String, lexicon: String) -> [String]? {
     var database: OpaquePointer?
     guard FileManager.default.fileExists(atPath: lexicon),
@@ -144,12 +162,8 @@ func addLearnedRow(lexicon: String, reading: [String], word: String) -> Result<S
     let seed = max(one("SELECT COALESCE(MAX(Seed), 0) FROM Words"),
                    one("SELECT COALESCE(MAX(LastSeedValue), 0) FROM Assist")) + 1
     let identifier = one("SELECT COALESCE(MAX(Identifier), 0) FROM Words") + 1
-    func utf16(_ text: String) -> [UInt8] { UserDictionaryStore.utf16Bytes(text) }
-    let readingBytes = utf16(reading.joined())
-    let surfaceBytes = utf16(word)
-    let syllableBytes = utf16(reading.map { String($0.count) }.joined())
-    let lengthBytes = utf16(UserDictionaryStore.wordLengthsDigits(word.count))
-    let reservedBytes = utf16("N")
+    let reading = normalizeLexiconSyllables(reading.joined(separator: " "))
+    let (readingBytes, surfaceBytes, syllableBytes, lengthBytes, reservedBytes) = learnedRowBlobs(syllables: reading, word: word)
     var existing: OpaquePointer?
     var alreadyThere = false
     if sqlite3_prepare_v2(database, "SELECT Identifier FROM Words WHERE Reading=? AND Surface=?", -1, &existing, nil) == SQLITE_OK {

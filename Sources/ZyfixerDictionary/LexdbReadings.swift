@@ -4,12 +4,7 @@ import ZyfixerCore
 
 let lexdbNoReading = Data("*".utf8)
 
-func toneMarkedSyllables(_ reading: String) -> [String] {
-    reading.split(separator: " ").map { s -> String in
-        let t = String(s)
-        return "ˉˊˇˋ˙".contains(t.last ?? " ") ? t : t + "ˉ"
-    }
-}
+func toneMarkedSyllables(_ reading: String) -> [String] { normalizeLexiconSyllables(reading) }
 
 func lexdbZhuyin(_ syllables: [String]) -> (reading: Data, lengths: Data)? {
     guard !syllables.isEmpty, syllables.allSatisfy({ (1...9).contains($0.count) }) else { return nil }

@@ -675,23 +675,13 @@ final class MainWindowModel: ObservableObject {
     }
 
     private func readHistory() -> (rows: [HistoryRow], keys: [Int: String]) {
-        let records = handledRecords(runDir: runDir)
-        let undone = Set(((try? String(contentsOfFile: path(Phase2Files.undone), encoding: .utf8)) ?? "")
-            .split(separator: "\n").map(String.init))
-        let persistedRemoved = Set(((try? String(contentsOfFile: path(Phase2Files.removedHistory), encoding: .utf8)) ?? "")
-            .split(separator: "\n").map(String.init))
         let framed = allFramedRecords(runDir: runDir)
-        let backups = backupsRoot()
         let f = Self.isoFormatter
         let now = Date()
         var sortable: [(date: Date, index: Int, row: HistoryRow)] = []
         var keys: [Int: String] = [:]
-        for (i, o) in records.enumerated() {
-            guard let w = o["詞"] as? String, let note = o["結果"] as? String else { continue }
-            guard note == "寫進詞庫了",
-                  (o["備份"] as? String).map({ writeWasUndone($0, listed: undone, backupRoot: backups) }) != true else { continue }
-            let key = ((o["時間"] as? String) ?? "") + "\u{1}" + w + "\u{1}" + "\(i)"
-            guard !persistedRemoved.contains(key) else { continue }
+        for active in activeWrites(runDir: runDir) {
+            let (i, o, w, key) = (active.index, active.record, active.word, active.key)
             let processedDate = (o["處理時間"] as? String).flatMap { f.date(from: $0) }
                 ?? (o["時間"] as? String).flatMap { f.date(from: $0) }
                 ?? .distantPast

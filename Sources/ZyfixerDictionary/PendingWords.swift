@@ -36,9 +36,52 @@ private let iso8601Lock = NSLock()
 private let iso8601Formatter = ISO8601DateFormatter()
 
 public func parseISO8601(_ string: String) -> Date? {
+    if let date = parseInternetDateTime(string) { return date }
     iso8601Lock.lock()
     defer { iso8601Lock.unlock() }
     return iso8601Formatter.date(from: string)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS` then `Z` or `±HH:MM`, the form Zyfixer writes, read without ISO8601DateFormatter: that one loads
+/// ICU's date symbols on every call (a quarter of the app's main loop when the loop re-read every framed record on each
+/// wake-up). Any other form, a field out of its range, or a year before 1970 (timegm gives -1 before 1900 on macOS) gives
+/// nil and is left to the formatter.
+func parseInternetDateTime(_ string: String) -> Date? {
+    let b = Array(string.utf8.prefix(26))
+    guard b.count == 20 || b.count == 25 else { return nil }
+    func number(_ at: Int, _ count: Int) -> Int? {
+        var value = 0
+        for i in at..<(at + count) {
+            guard b[i] >= UInt8(ascii: "0"), b[i] <= UInt8(ascii: "9") else { return nil }
+            value = value * 10 + Int(b[i] - UInt8(ascii: "0"))
+        }
+        return value
+    }
+    guard b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-"), b[10] == UInt8(ascii: "T"),
+          b[13] == UInt8(ascii: ":"), b[16] == UInt8(ascii: ":"),
+          let year = number(0, 4), let month = number(5, 2), let day = number(8, 2),
+          let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2) else { return nil }
+    var offset = 0
+    if b.count == 20 {
+        guard b[19] == UInt8(ascii: "Z") else { return nil }
+    } else {
+        guard b[19] == UInt8(ascii: "+") || b[19] == UInt8(ascii: "-"), b[22] == UInt8(ascii: ":"),
+              let offsetHours = number(20, 2), let offsetMinutes = number(23, 2),
+              offsetHours <= 23, offsetMinutes <= 59 else { return nil }
+        offset = (offsetHours * 3600 + offsetMinutes * 60) * (b[19] == UInt8(ascii: "-") ? -1 : 1)
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    guard year >= 1970, (1...12).contains(month), day >= 1, day <= monthDays[month - 1],
+          hour <= 23, minute <= 59, second <= 59 else { return nil }
+    var t = tm()
+    t.tm_year = Int32(year - 1900)
+    t.tm_mon = Int32(month - 1)
+    t.tm_mday = Int32(day)
+    t.tm_hour = Int32(hour)
+    t.tm_min = Int32(minute)
+    t.tm_sec = Int32(second)
+    return Date(timeIntervalSince1970: TimeInterval(Int(timegm(&t)) - offset))
 }
 
 public struct PendingWordGroup {
@@ -49,14 +92,18 @@ public struct PendingWordGroup {
     public init(records: [PendingWord]) { self.records = records }
 }
 
-private func jsonLines(_ path: String) -> [[String: Any]] {
+private func fileStamp(_ path: String) -> JSONLinesCache.Stamp? {
     var st = stat()
-    guard stat(path, &st) == 0 else {
+    guard stat(path, &st) == 0 else { return nil }
+    return JSONLinesCache.Stamp(device: Int64(st.st_dev), inode: UInt64(st.st_ino), size: Int64(st.st_size),
+                                seconds: Int64(st.st_mtimespec.tv_sec), nanoseconds: Int64(st.st_mtimespec.tv_nsec))
+}
+
+private func jsonLines(_ path: String) -> [[String: Any]] {
+    guard let stamp = fileStamp(path) else {
         JSONLinesCache.forget(path)
         return []
     }
-    let stamp = JSONLinesCache.Stamp(device: Int64(st.st_dev), inode: UInt64(st.st_ino), size: Int64(st.st_size),
-                                     seconds: Int64(st.st_mtimespec.tv_sec), nanoseconds: Int64(st.st_mtimespec.tv_nsec))
     if let known = JSONLinesCache.records(path, stamp) { return known }
     let records: [[String: Any]] = autoreleasepool {
         guard let data = FileManager.default.contents(atPath: path) else { return [] }
@@ -66,9 +113,7 @@ private func jsonLines(_ path: String) -> [[String: Any]] {
             }
         }
     }
-    var after = stat()
-    if stat(path, &after) == 0, after.st_ino == st.st_ino, after.st_size == st.st_size,
-       after.st_mtimespec.tv_sec == st.st_mtimespec.tv_sec, after.st_mtimespec.tv_nsec == st.st_mtimespec.tv_nsec {
+    if fileStamp(path) == stamp {
         JSONLinesCache.keep(path, stamp, records)
     }
     return records
@@ -95,6 +140,30 @@ private enum JSONLinesCache {
     static func forget(_ path: String) {
         lock.lock(); defer { lock.unlock() }
         known[path] = nil
+    }
+}
+
+/// readPendingWords for a run folder whose two files are as they were last time: Phase2Loop asks on every wake-up and
+/// the menu bar on every change, and the answer depends on nothing else.
+enum PendingWordsCache {
+    private struct Stamps: Equatable {
+        var framed: JSONLinesCache.Stamp?
+        var handled: JSONLinesCache.Stamp?
+    }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var known: [String: (stamps: Stamps, words: [PendingWord])] = [:]
+
+    /// Stamps are taken before `compute` reads: a file changed meanwhile has a new stamp next time, so the answer is
+    /// read again then.
+    static func words(runDir: String, framed: String, handled: String, compute: () -> [PendingWord]) -> [PendingWord] {
+        let stamps = Stamps(framed: fileStamp(framed), handled: fileStamp(handled))
+        lock.lock()
+        if let entry = known[runDir], entry.stamps == stamps { lock.unlock(); return entry.words }
+        lock.unlock()
+        let words = compute()
+        lock.lock(); defer { lock.unlock() }
+        known[runDir] = (stamps, words)
+        return words
     }
 }
 
@@ -234,21 +303,29 @@ private func appendLines(_ lines: Data, to path: String) -> String? {
 }
 
 public func readPendingWords(runDir: String) -> [PendingWord] {
-    let already = Set(jsonLines((runDir as NSString).appendingPathComponent("已經寫進詞庫的.jsonl")).compactMap { o -> String? in
+    let framed = (runDir as NSString).appendingPathComponent("框選的詞.jsonl")
+    let handled = (runDir as NSString).appendingPathComponent("已經寫進詞庫的.jsonl")
+    return PendingWordsCache.words(runDir: runDir, framed: framed, handled: handled) {
+        collectPendingWords(framed: framed, handled: handled)
+    }
+}
+
+func collectPendingWords(framed: String, handled: String) -> [PendingWord] {
+    let already = Set(jsonLines(handled).compactMap { o -> String? in
         guard let t = o["時間"] as? String, let w = o["詞"] as? String else { return nil }
         return t + "\u{1}" + w
     })
-    let records = jsonLines((runDir as NSString).appendingPathComponent("框選的詞.jsonl"))
+    let records = jsonLines(framed)
     let replaced = Set(records.compactMap { o -> String? in
         guard let target = o[framedRecordReplacesKey] as? String else { return nil }
-        return target == pendingWord(from: o)?.key ? nil : target
+        return target == pendingWordKey(o) ? nil : target
     })
     var out: [PendingWord] = []
     var placeOfKey: [String: Int] = [:]
     for o in records {
-        guard let word = pendingWord(from: o) else { continue }
-        guard !already.contains(word.key) && !replaced.contains(word.key) else { continue }
-        let identity = word.key + "\u{1}" + word.groupKey
+        guard let key = pendingWordKey(o), !already.contains(key), !replaced.contains(key),
+              let word = pendingWord(from: o) else { continue }
+        let identity = key + "\u{1}" + word.groupKey
         if let place = placeOfKey[identity] { out[place] = word } else { placeOfKey[identity] = out.count; out.append(word) }
     }
     return out
@@ -277,6 +354,14 @@ func compositionLeft(from o: [String: Any]) -> [CompositionSegment]? {
         out.append(CompositionSegment(text: text, syllables: syllables))
     }
     return out
+}
+
+/// The key `pendingWord(from:)` gives the record (nil where it gives none), without parsing its date: records already
+/// handled are passed over by key alone.
+func pendingWordKey(_ o: [String: Any]) -> String? {
+    guard let t = o["時間"] as? String, let w = o["詞"] as? String,
+          let r = o["注音"] as? String, !w.isEmpty, !r.isEmpty else { return nil }
+    return t + "\u{1}" + w
 }
 
 public func pendingWord(from o: [String: Any]) -> PendingWord? {
